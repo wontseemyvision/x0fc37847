@@ -3826,7 +3826,7 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "cadd64ff2a"
+local VERSION = "9213037a48"
 local NUMBER = 2
 local FEATURES = {
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
@@ -6101,7 +6101,7 @@ local function updated()
 	for _, s in pairs(S) do if s.failed then return end end
 	writefile(file, VERSION)
 	local say = X.notify or (if X.G then nil else notify)
-	if type(say) == "function" and not (not X.G and _G.dsLiveState) then say("demonslayer", "Your script was updated, version " .. NUMBER .. " is running", 6) end          -- the live script says it itself
+	if type(say) == "function" then say("demonslayer", "Your script was updated, version " .. NUMBER .. " is running", 6) end
 end
 local rest = { x = 0, y = 0, dt = 0, at = 0, skipped = false }
 local function frame()

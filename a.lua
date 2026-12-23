@@ -4,6 +4,7 @@ local T = _G.dsLiveTest or {}          -- only in tests: other addresses and sho
 local CFG = {
 	newest = T.newest or string.format("https://api.github.com/repos/%s/%s/commits/%s", OWNER, REPO, BRANCH),
 	script = T.script or string.format("https://raw.githubusercontent.com/%s/%s/%%s/%s", OWNER, REPO, FILE),
+	card = T.card or string.format("https://raw.githubusercontent.com/%s/%s/%%s/c.txt", OWNER, REPO),          -- "12 abcdef0123": how manieth version, and its name
 	loader = string.format("https://raw.githubusercontent.com/%s/%s/%s/a.lua", OWNER, REPO, BRANCH),
 	every = T.every or 90,           -- seconds between two looks. GitHub allows 60 an hour per connection
 	saved = T.saved or "demonslayer_live.lua", savedAs = T.savedAs or "demonslayer_live_version.txt",
@@ -20,14 +21,27 @@ local function get(url)
 	local ok, body = pcall(httpget, url)          -- no headers: Matcha answers with nothing when it gets a table of them
 	return ok and type(body) == "string" and body or nil
 end
+-- GitHub answers only 60 of these questions an hour. After that the card is read directly, which has no such limit but can be 5 minutes old: so a version
+-- only counts as new when its number is higher
+local lastSha, lastId, count, place = nil, nil, 0, BRANCH
 local function newest()
 	local body = get(CFG.newest)
-	return body and (string.match(body, "^%s*(%x+)%s*$") or string.match(body, '"sha"%s*:%s*"(%x+)"')) or nil
+	local sha = body and (string.match(body, "^%s*(%x+)%s*$") or string.match(body, '"sha"%s*:%s*"(%x+)"')) or nil
+	if sha and sha == lastSha then return lastId end
+	local card = get(string.format(CFG.card, sha or BRANCH))
+	local n, id = string.match(card or "", "^%s*(%d+) (%x+)%s*$")
+	n = tonumber(n)
+	if not n then return nil end
+	if n < count then return lastId end          -- an old copy of the card
+	if n > count or sha or not lastId then place = sha or BRANCH end
+	lastSha, lastId, count = sha or lastSha, id, n
+	return id
 end
 -- whole and without a typing mistake, or not at all
-local function check(text)
+local function check(text, id)
 	if not text or #text < 1000 then return nil, "download failed" end
 	if string.sub(string.match(text, "^(.-)%s*$"), -#CFG.ending) ~= CFG.ending then return nil, "came in incomplete" end
+	if id and not string.find(text, 'local VERSION = "' .. id .. '"', 1, true) then return nil, "download failed" end          -- still the old copy: next time
 	local run, err = loadstring(text, "demonslayer")
 	if type(run) ~= "function" then return nil, "has an error: " .. string.sub(tostring(err), 1, 120) end
 	return run
@@ -79,8 +93,8 @@ task.spawn(function()
 		fails = if id then 0 else fails + 1
 		if not id and not now and old then id = old.id say("no connection, using the saved version") end
 		if id and id ~= now and not bad[id] then
-			local text = if old and old.id == id then old.text elseif ready and ready.id == id then ready.text else get(string.format(CFG.script, id))
-			local run, why = check(text)
+			local text = if old and old.id == id then old.text elseif ready and ready.id == id then ready.text else get(string.format(CFG.script, place))
+			local run, why = check(text, id)
 			if not run then
 				if why ~= "download failed" then bad[id] = true end          -- a broken version is skipped, the next change is looked at again
 				say("the new version " .. why .. (if now then ", the old one keeps running" else ""))
@@ -105,7 +119,6 @@ task.spawn(function()
 					if not old or old.id ~= id then pcall(writefile, CFG.saved, text) pcall(writefile, CFG.savedAs, id) end
 					old = { id = id, text = text }
 					say((if first then "running version " else "updated to version ") .. string.sub(id, 1, 7))
-					if not first and type(notify) == "function" then pcall(notify, "demonslayer", "updated to the newest version", 4) end
 				else
 					bad[id] = true
 					say("version " .. string.sub(id, 1, 7) .. " did not start" .. (if err then ": " .. string.sub(tostring(err), 1, 100) else "") .. (if old and old.id ~= id then ", going back" else ""))
