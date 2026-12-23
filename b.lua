@@ -3879,7 +3879,7 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "849a5d2244"
+local VERSION = "beacb29146"
 local NUMBER = 3
 local FEATURES = {
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
@@ -5595,8 +5595,6 @@ end
 -- true while the helper has the wheel or is just being asked
 function feed.run(now)
 	if not feed.use or now < feed.rest then return false end
-	if feed.page ~= page then feed.page = page if feed.id then feed.stop() feed.pause = now + 0.12 end end
-	if feed.pause and now < feed.pause then return true end
 	if not feed.id then feed.id, feed.from, feed.count, feed.live, feed.sentAt = string.format("ds%d", math.random(100000, 999999)), now, 0, false, -9 end
 	if now - feed.sentAt > 0.3 then feed.sentAt = now pcall(writefile, feed.ask, feed.id) end
 	local ok, body = pcall(function() return isfile(feed.back) and readfile(feed.back) or nil end)
@@ -5607,7 +5605,7 @@ function feed.run(now)
 		feed.count = tonumber(n)
 		if by ~= 0 and open then
 			feed.turns += math.abs(by)
-			if not hold then scroll.want = math.clamp(scroll.want - by * wheel.step, 0, scroll.most) end
+			if not hold and wheel.wanted() then scroll.want = math.clamp(scroll.want - by * wheel.step, 0, scroll.most) end
 		end
 	elseif not feed.live and now - feed.from > (if feed.known then 3 else 0.6) then          -- no answer: no helper here
 		feed.stop()
@@ -5643,7 +5641,8 @@ local function quiet(now)
 	end
 	local here, danger = open and not waiting and isrbxactive(), now - wild <= 1 or (S.limb ~= nil and S.limb.busy == true)
 	-- THE WHEEL works whenever you point at a page that scrolls: also while you walk, are attacked or train. Only the lock on your clicks opens then
-	local fed = here and wheel.wanted() and feed.run(now)
+	-- the whole time the menu is open, on every page and also beside it: what the helper does not take zooms the game (the user, 2026-12-23)
+	local fed = open and isrbxactive() and feed.run(now)
 	if not fed and (open or feed.known ~= nil) then feed.stop() end
 	-- with the helper the game is never made deaf: one click on the menu while it was, and the wheel was gone until you clicked out of the window and in
 	-- again (the user's recording, 2026-12-23). The lock on your clicks keeps your weapon quiet instead
