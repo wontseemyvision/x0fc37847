@@ -97,7 +97,9 @@ local CFG = {
 	-- block is too late half the time, so against someone who guards your swings the feint comes first and the real swing follows at once
 	smartFeint = true,
 	feintFrom = 0.25,       -- never below this chance that they guard. Above it chase.worth() weighs a feint against a real swing
-	waitShut = false,       -- hold a real swing back while the only one in reach has a fresh guard: fewer hits in every comparison
+	waitShut = true,       -- hold a real swing back while the only one in reach has a fresh guard: fewer hits in every comparison
+	feintWary = 0.6,        -- somebody who guards this often never takes those hits: against them a feint may come first (11 of 100 swings landed)
+	openFor = 0.60,         -- seconds after your parry in which nobody could guard yet: hits that landed 0.65 to 0.8 s after it were parried 17 of 23 times
 	feintHits = 2,          -- hits that really did damage to someone before a feint against them; counted anew after every feint
 	feintBack = 0.35,       -- after they parried you: how often the next swing is a feint
 	feintCost = 0.55,       -- what the lost time is worth, in landed hits
@@ -1268,7 +1270,7 @@ function chase.reaches(now)
 			if foe.dist < 4.5 and away < 30 then chase.missedAt = nil return true end
 			local fast = if CFG.speed and _G.dsPace and _G.dsPace.own then math.clamp(away + 8, 14, CFG.huntSwing) else 11
 			if not CFG.chase and way then local v = mine.root.AssemblyLinearVelocity fast = math.min(math.max(v.X * way.X + v.Z * way.Z, 0), fast) end
-			if foe.dist < 15 and foe.dist - (fast - away) * lands <= CFG.huntReach then chase.missedAt = nil return true end
+			if foe.dist < 12 and foe.dist - (math.min(fast, 20) - away) * lands <= CFG.huntReach then chase.missedAt = nil return true end
 			close = math.min(close, foe.dist)
 		end
 	end
@@ -1483,6 +1485,7 @@ local function judge(now)
 				end
 				result = if w.parried then "parried" elseif w.landed then "LANDED" elseif w.guard then "blocked" elseif w.old and foe.dist < kit.reach then "blocked by the guard they still had up" else "missed"
 				if result == "missed" then result = string.format("missed, %.1f studs away (began at %.1f, they ran %.0f)", foe.dist, w.far or -1, w.away or 0) end
+				if result ~= "missed" and not string.find(result, "missed", 1, true) then result ..= string.format(" (began at %.1f)", w.far or -1) end
 				if w.landed then stats.landed += 1 elseif w.parried or w.guard then stats.guarded += 1 end
 				if w.follow and (w.landed or w.parried or w.guard or w.old) then chase.payoff(k, w.landed == true and not w.parried) end
 			end
@@ -1500,9 +1503,10 @@ local function commitWhy(foe, k, now, danger, m, start)
 	local lands = start + kit.windup + kit.gap
 	local has = foe.has
 	if realNext then return "after a feint" end
-	if (k.hurts or 0) < CFG.feintHits then return string.format("%d of %d hits that did damage", k.hurts or 0, CFG.feintHits) end
+	local wary = guardChance(k, m) >= CFG.feintWary and foe.dist <= kit.reach + 1.5
+	if (k.hurts or 0) < CFG.feintHits and not wary then return string.format("%d of %d hits that did damage", k.hurts or 0, CFG.feintHits) end
 	-- still open when it lands: hit, don't feint. Later they are back and usually guard
-	if m == "after a parry" and lands < (k.openedAt or -9) + stunnedFor then return "you just parried them" end
+	if m == "after a parry" and lands < (k.openedAt or -9) + math.min(stunnedFor, CFG.openFor) then return "you just parried them" end
 	if danger then return "defending" end          -- waiting for their answer after a parry is no reason: a feint frees your hands for it, and a real swing got parried again and again
 	if mine.has.FeintCD or now - lastFeint < CFG.feintPause then return "feint not ready" end
 	local freeSoon = foe.outAt ~= nil and lands > foe.outAt + (if has.Parried or foe.parriedAt then stunnedFor else chase.hitOut) + 0.03
@@ -3449,7 +3453,8 @@ local function spotNear()
 	return best, dist
 end
 local function promptReady()
-	for _, g in ipairs(path(lp, "PlayerGui", "ProximityPrompts"):GetChildren()) do
+	local prompts = path(lp, "PlayerGui", "ProximityPrompts")          -- missing for a moment after dying
+	for _, g in ipairs(prompts and prompts:GetChildren() or {}) do
 		local text = path(g, "PromptFrame", "ObjectText")
 		if text and text.Text == "Start Limb training" then return true end
 	end
@@ -3558,12 +3563,45 @@ local FALL = -math.log(0.92) * 60                -- the game slows the bar by th
 local st, clicks                                 -- the model of this round; the clicks made, newest last
 local function newRound(now)
 	inRound, roundAt, onLine, total = true, now, 0, 0
+	for _, g in ipairs(CFG.ghosts or {}) do g.x, g.v = nil, 0 end
 	st = { t = now, x = 0.1, v = 0, m = 0.5, mv = 0, ma = 0, zx = -1, zm = -1 }
 	clicks = { { now - 1, holding } }
 end
 local function click(want, now)
 	if want ~= holding then clicks[#clicks + 1] = { now, want } if #clicks > 40 then table.remove(clicks, 1) end end
 	hold(want)
+end
+local ghosts = {}
+for i, l in ipairs({ 0.02, 0.05, 0.0863, 0.12, 0.155, 0.19, 0.23 }) do ghosts[i] = { lag = l, err = 0 } end
+CFG.ghosts = ghosts
+local seenFor, theLag = 0, CFG.lag
+local function measure(now, dt, zx)
+	for _, g in ipairs(ghosts) do
+		local since, k = now - g.lag, #clicks
+		while k > 1 and clicks[k][1] > since do k -= 1 end
+		-- the click before may still have been in force for a part of this step
+		local part = math.clamp(since - clicks[k][1], 0, dt)
+		local push = (if clicks[k][2] then 4 else -4) * part
+		if part < dt then push += (if (if clicks[k - 1] then clicks[k - 1][2] else not clicks[k][2]) then 4 else -4) * (dt - part) end
+		g.v = ((g.v or 0) + push) * 0.92 ^ (dt * 60)
+		g.x = (g.x or zx) + g.v * dt
+		local off = zx - g.x
+		g.err = g.err * math.exp(-dt / 6) + off * off
+		g.x += 0.5 * off
+		g.v += 0.15 * off / dt
+		if (zx <= 0.1026 and g.v < 0) or (zx >= 0.8974 and g.v > 0) then g.v = 0 end
+	end
+	seenFor += dt
+	if seenFor < 1.5 then return end
+	local best, at = nil, 1
+	for i, g in ipairs(ghosts) do if not best or g.err < best.err then best, at = g, i end end
+	local a, c, want = ghosts[at - 1], ghosts[at + 1], best.lag
+	if a and c then          -- between two copies: the lowest point of the curve through the three
+		local da, dc = a.err - best.err, c.err - best.err
+		if da + dc > 0 then want += (da - dc) / (da + dc) * 0.5 * (c.lag - a.lag) / 2 end
+	end
+	theLag += (math.clamp(want, 0.01, 0.24) - theLag) * (1 - math.exp(-dt / 0.6))
+	CFG.seenLag = theLag
 end
 local function play(now)
 	local wide = holder and holder.AbsoluteSize.X or 0
@@ -3574,7 +3612,7 @@ local function play(now)
 			hold(false)
 			rounds += 1
 			local share, took = onLine / math.max(total, 1), now - roundAt
-			log(string.format("round %d over after %.1f s, on the line %.1f%%, score about %.0f%%", rounds, took, share * 100, math.min(0.7 + share * 0.2 + (1 - took / 30) * 0.2, 1) * 100))
+			log(string.format("round %d over after %.1f s, on the line %.1f%%, score about %.0f%%, clicks arrive after %.3f s", rounds, took, share * 100, math.min(0.7 + share * 0.2 + (1 - took / 30) * 0.2, 1) * 100, CFG.seenLag or 0))
 		end
 		return false
 	end
@@ -3588,8 +3626,9 @@ local function play(now)
 	total += dt
 	if math.abs(zx - zm) <= 0.14 then onLine += dt end
 	dt = math.min(dt, 0.12)
+	measure(now, dt, zx)
 	-- the bar: the game's rules and the clicks that have arrived by now, corrected by what is seen
-	local since = now - CFG.lag
+	local since = now - theLag
 	local k = #clicks
 	while k > 1 and clicks[k][1] > since do k -= 1 end
 	st.v = (st.v + (if clicks[k][2] then 4 else -4) * dt) * 0.92 ^ (dt * 60)
@@ -3674,14 +3713,14 @@ local function work(now)
 			log("menu: " .. string.sub(text, -190))
 			picked.tries = 0
 		end
-		if picked.tries >= 6 then stop("the difficulty menu did not react") return end
+		if picked.tries >= 12 then stop("the difficulty menu did not react") return end
 		-- the menu is built anew now and then: always take the button that is there now. The choice itself stays the same
 		local b
 		for _, x in ipairs(buttons) do if x.Name == picked.button.Name then b = x end end
 		if not b then return end
 		-- steer the cursor onto the button, checked against where the game itself sees the cursor. If a click there did nothing, the two may be
 		-- counted from different edges of the screen (the top bar): the next tries go that much higher or lower
-		local shift = if picked.tries == 0 then goodShift else ({ 0, 0, -58, 58, -36, 36 })[picked.tries + 1] or 0
+		local shift = if picked.tries == 0 then goodShift else ({ 0, 0, -58, 58, -36, 36 })[picked.tries % 6 + 1] or 0
 		picked.shift = shift
 		local cx, cy = b.AbsolutePosition.X + b.AbsoluteSize.X / 2, b.AbsolutePosition.Y + b.AbsoluteSize.Y / 2 + shift
 		local dx, dy = cx - mouse.X, cy - mouse.Y
@@ -3693,8 +3732,13 @@ local function work(now)
 			-- straight to a place on the screen. Pushing the mouse by a distance goes through Windows' mouse speed-up: it shot past Medium onto Hard
 			-- and back again and never clicked (2026-12-23). What is still missing is the edge of the window: learned from where the cursor ended up
 			local s = picked.sent
-			if s then screenX, screenY = screenX + s[1] - mouse.X, screenY + s[2] - mouse.Y end
-			picked.sent = { cx, cy }
+			if s then
+				if mouse.X ~= s.x or mouse.Y ~= s.y then s.x, s.y, s.at, s.came = mouse.X, mouse.Y, now, true end
+				if now - s.at < (if s.came then 0.12 else 0.5) then picked.moves -= 1 return end
+				if s.came then screenX, screenY = screenX + s[1] - mouse.X, screenY + s[2] - mouse.Y end
+				if picked.moves % 15 == 0 then screenX, screenY = 0, if picked.moves % 30 == 0 then 0 else 23 end          -- learned something odd: from the start
+			end
+			picked.sent = { cx, cy, x = mouse.X, y = mouse.Y, at = now }
 			mousemoveabs(math.floor(cx + screenX + 0.5), math.floor(cy + screenY + 0.5))
 			return
 		end
@@ -3732,14 +3776,21 @@ local function work(now)
 		elseif now - stepAt > 12 then
 			tried += 1
 			bill = nil
-			if tried >= 2 then stop("the training did not begin, do you have enough yen?") else go("start", now) end
+			if tried >= 5 then stop("the training did not begin, do you have enough yen?") else go("start", now) end
 		end
 		return
 	end
 	-- not training: start one
 	if eDown then
 		status = "starting the training"
-		if now - stepAt > 1.6 then eDown = false keyrelease(E) tried += 1 go("start", now + 0.8) if tried >= 4 then stop("the training prompt did not react") end end
+		if now - stepAt > math.min(1.6 + tried * 0.4, 3.2) then
+			eDown = false
+			keyrelease(E)
+			tried += 1
+			log(string.format("the prompt did not react, try %d", tried))
+			go("start", now + (if tried % 4 == 0 then 3 else 0.8))
+			if tried >= 20 then stop("the training prompt did not react") end
+		end
 		return
 	end
 	if now < stepAt then return end
@@ -3792,7 +3843,9 @@ local function turn()
 				if not ok then
 					letGo()
 					if failed ~= err then failed = err log("ERROR " .. tostring(err)) end
-					stop("had an error, see " .. CFG.log)
+					if now - (CFG.errAt or -99) > 10 then CFG.errs = 0 end
+					CFG.errs, CFG.errAt = (CFG.errs or 0) + 1, now
+					if CFG.errs >= 40 then CFG.errs = 0 stop("had an error, see " .. CFG.log) end
 				end
 			end
 		end
@@ -3826,8 +3879,8 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "9213037a48"
-local NUMBER = 2
+local VERSION = "0fac4f38d7"
+local NUMBER = 3
 local FEATURES = {
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
 	{ key = "defense", page = "defense", icon = "combat", title = "Defense", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
@@ -5481,7 +5534,8 @@ function wheel.turn(now)          -- once per picture: did it turn?
 	end
 	if not ours then wheel.stop() end          -- the game set new limits: they stay, the next picture starts again from them
 end
-function wheel.wanted() return open and pointerOn and scroll.most > 0 and not asking and px >= 0 and px < W and py >= 0 and py < H end
+-- a resting mouse counts too: it used to need a movement or a click first after every opening (the user, 2026-12-23)
+function wheel.wanted() return open and lastX ~= nil and scroll.most > 0 and not asking and px >= 0 and px < W and py >= 0 and py < H end
 -- finding the number stops all scripts for a few seconds (the game itself goes on), so only once per server and only when nothing is going on
 -- the search for the walking speed looks for this number too (_G.dsScan), so usually nothing extra happens here
 function wheel.take(list)
@@ -5498,6 +5552,7 @@ function wheel.take(list)
 	return false
 end
 function wheel.find(now)
+	if wheel.feed and wheel.feed.use then if wheel.feed.known == nil then wheel.feed.look(now) end if wheel.feed.known ~= false then wheel.calmAt = now return end end
 	local d = S.defense
 	local job = tostring(game.JobId)
 	local scan = G.dsScan
@@ -5527,6 +5582,41 @@ function wheel.find(now)
 		wheel.take(found)
 	end
 end
+-- THE HELPER. The Matcha Loader's helper program can hand over real wheel turns: this file asks for them (again and again, or it stops within a second),
+-- the other one counts the notches. Exact, needs no search, and the game doesn't hear the wheel meanwhile. Without the helper the camera way above is used
+local feed = { ask = X.feedAsk or "anim_wheel.txt", back = X.feedBack or "anim_wheel_events.txt", rest = 0, sentAt = -9, turns = 0, use = not X.G or X.feedAsk ~= nil }
+wheel.feed = feed
+function feed.stop()
+	if feed.id then feed.id, feed.live = nil, false pcall(writefile, feed.ask, "0") end
+end
+-- true while the helper has the wheel or is just being asked
+function feed.run(now)
+	if not feed.use or now < feed.rest then return false end
+	if not feed.id then feed.id, feed.from, feed.count, feed.live, feed.sentAt = string.format("ds%d", math.random(100000, 999999)), now, 0, false, -9 end
+	if now - feed.sentAt > 0.3 then feed.sentAt = now pcall(writefile, feed.ask, feed.id) end
+	local ok, body = pcall(function() return isfile(feed.back) and readfile(feed.back) or nil end)
+	local id, n = string.match(ok and body or "", "^(%S+) (%-?%d+)%s*$")
+	if id == feed.id then
+		feed.live, feed.known = true, true
+		local by = tonumber(n) - feed.count
+		feed.count = tonumber(n)
+		if by ~= 0 and open then
+			feed.turns += math.abs(by)
+			if not hold then scroll.want = math.clamp(scroll.want - by * wheel.step, 0, scroll.most) end
+		end
+	elseif not feed.live and now - feed.from > 0.6 then          -- no answer: no helper here
+		feed.stop()
+		feed.known, feed.rest = false, now + 8
+		return false
+	end
+	return true
+end
+-- once after the start: is there a helper? Then the slow search for the camera's number is never needed
+function feed.look(now)
+	if not feed.use or feed.known ~= nil or open or now - wheel.born < 2 or not isrbxactive() then return end
+	feed.run(now)
+	if feed.known then feed.stop() end
+end
 local function quiet(now)
 	local d = S.defense
 	if G.dsMuted == nil and muted then muted, wild = false, now end          -- the defense took it back to press a key
@@ -5548,7 +5638,9 @@ local function quiet(now)
 	end
 	local here, danger = open and not waiting and isrbxactive(), now - wild <= 1 or (S.limb ~= nil and S.limb.busy == true)
 	-- THE WHEEL works whenever you point at a page that scrolls: also while you walk, are attacked or train. Only the lock on your clicks opens then
-	if here and wheel.wanted() then
+	local fed = here and wheel.wanted() and feed.run(now)
+	if not fed and (open or feed.known ~= nil) then feed.stop() end
+	if here and wheel.wanted() and not fed then
 		if not wheel.on and not ismouse1pressed() then wheel.start(now) end
 		if wheel.on then
 			mute(false)
@@ -6147,13 +6239,14 @@ local function frame()
 		end
 		if mine or ui.cursor.was.Visible then show(ui.cursor, if mine then 1 else 0) end
 	end)
-	if not ok then open = false mute(false) wheel.stop() end
+	if not ok then open = false mute(false) wheel.stop() feed.stop() end
 	if not ok and failed ~= err then failed = err print("demonslayer menu error:", tostring(err)) pcall(writefile, "demonslayer_menu_error.txt", tostring(err)) end
 end
 local conn = if X.manual then nil else game:GetService("RunService").RenderStepped:Connect(function(dt) if not dsGone() then frame(dt) end end)
 wheel.born = tick()
 G.dsAppStop = function()
 	running = false
+	feed.stop()
 	wheel.stop()
 	mute(false)
 	if free.down then letgo(free.down) end
