@@ -58,13 +58,15 @@ end
 task.spawn(function()
 	for _ = 1, 120 do if game.GameId ~= 0 then break end task.wait(0.5) end
 	if game.GameId ~= CFG.game then say("not the demon slayer game, not starting") _G.dsLiveStop() return end
+	local waited = false
 	for _ = 1, 1200 do          -- menus and loading screens have no character yet: wait up to 10 minutes
 		if not running then return end
 		local ok, there = pcall(function()
 			local events, me = game:GetService("ReplicatedStorage"):FindFirstChild("EVENTS"), game:GetService("Players").LocalPlayer
 			return events and events:FindFirstChild("Block") and me and me.Character
 		end)
-		if ok and there then break end
+		if ok and there then if waited then task.wait(5) end break end          -- a server change is never disturbed while the game still loads
+		waited = true
 		task.wait(0.5)
 	end
 	-- a copy of this loader, so it comes back by itself after a server change

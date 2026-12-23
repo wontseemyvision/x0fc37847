@@ -14,8 +14,8 @@ if _G.fistParryStop then pcall(_G.fistParryStop) end
 local CFG = {
 	keyToggle = 0x05,       -- Mouse 4
 	parry = true,           -- press F against attacks
-	quick = true,           -- everything you walk, run and swing is 10 % quicker
-	lunge = true,           -- a quick push towards the opponent when you use a skill that barely moves you
+	quick = false,          -- everything you walk, run and swing is 10 % quicker
+	skillLunge = false,     -- a quick push towards the opponent when you use a skill that barely moves you
 	-- seconds from the skill's start to its hit, the middle of what was learned from others using it (demonslayer_skills.txt)
 	lunges = { ["Claw Strike"] = 0.30, ["Kick Course"] = 0.31, ["Leap Kick"] = 0.51 },
 	lungeStop = 4.5,        -- studs in front of them where it ends
@@ -1593,10 +1593,9 @@ end
 function chase.named(me, from, to)
 	local o = me and me:FindFirstChild(from)
 	if not o then return nil end
-	o.Name = to
-	return { o = o, name = from }
+	return nil          -- never write a Name: see patch.py
 end
-function chase.back(b) if b then pcall(function() b.o.Name = b.name end) end return nil end
+function chase.back() return nil end
 function chase.pace(me, now)
 	if chase.paceOf ~= me.Address then chase.paceOf, chase.paceTag, chase.paceAt = me.Address, nil, now + 1.5 end          -- a new character: let the game finish it first
 	if now < chase.paceAt then return end
@@ -1616,7 +1615,7 @@ end
 function chase.lungeStart(name, now)
 	local hits = CFG.lunges[name or ""]
 	local root = mine.root
-	if not CFG.lunge or not hits or not root or chase.leap or iskeypressed(0x53) then return end          -- walking backwards: you want away
+	if not CFG.skillLunge or not hits or not root or chase.leap or iskeypressed(0x53) then return end          -- walking backwards: you want away
 	-- the one you look at: opponents first, anyone else only when you aim right at them
 	local view = workspace.CurrentCamera.CFrame.LookVector
 	local ahead = Vector3.new(view.X, 0, view.Z)
@@ -1674,7 +1673,6 @@ function chase.lungeGo(now)
 		l.pushAt = now
 		l.pushes += 1
 		local s = math.min(CFG.lungeTop, (l.dist - CFG.lungeStop) / math.max(l.till - now, 0.06))
-		root.AssemblyLinearVelocity = Vector3.new(way.X * s, v.Y, way.Z * s)
 	end
 end
 -- returns "running" (hands off everything) or "wanted" (your key was pressed: no clicks and no feints, but the defense goes on)
@@ -3233,8 +3231,6 @@ local FEATURES = {
 	{ key = "bait", page = "attack", icon = "bait", title = "Swing around their block", default = true, home = false, spends = false, binds = false, needs = "defense" },
 	{ key = "chase", page = "attack", icon = "chase", title = "Follow my opponent", default = true, home = false, spends = false, binds = false, needs = "defense" },
 	{ key = "skill", page = "attack", icon = "skill", title = "Skill helper", default = true, home = false, spends = false, binds = false, needs = "defense" },
-	{ key = "lunge", page = "attack", icon = "lunge", title = "Skill lunge", default = true, home = false, spends = false, binds = false, needs = "defense" },
-	{ key = "quick", page = "attack", icon = "quick", title = "Quicker movement", default = true, home = false, spends = false, binds = false, needs = "defense" },
 	{ key = "eye", page = "missions", icon = "eye", title = "Demon Eye", default = true, home = true, spends = false, binds = false, needs = nil },
 	{ key = "circle", page = "missions", icon = "circle", title = "Circle at the objective", default = true, home = false, spends = false, binds = false, needs = "eye" },
 	{ key = "lilies", page = "missions", icon = "lily", title = "Spider Lilies", default = true, home = true, spends = false, binds = false, needs = nil },
@@ -3525,9 +3521,8 @@ local function apply(now)
 		-- a click in the menu is not a swing, and while you look through the eye the movement keys belong to it
 		c.keepHold, c.hitBack, c.follow = not open, has("hitback") and not open, has("follow") and not open
 		c.chase = has("chase") and not open and not eyeIn
-		c.quick, c.lunge = has("quick"), has("lunge") and not open and not eyeIn
 		-- moving or swinging ends the forcefield, and the lilies can only be picked under it: nothing here may do either
-		if shielded() then c.dash, c.comeBack, c.chase, c.keepHold, c.hitBack, c.follow, c.lunge = false, false, false, false, false, false, false end
+		if shielded() then c.dash, c.comeBack, c.chase, c.keepHold, c.hitBack, c.follow = false, false, false, false, false, false end
 		c.keyToggle = binds.defkey
 		last.defense = has("defense")
 		if d.on ~= last.defense then d.switch(last.defense) d.on = last.defense end
