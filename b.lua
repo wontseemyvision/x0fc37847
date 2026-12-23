@@ -3879,7 +3879,7 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "0fac4f38d7"
+local VERSION = "849a5d2244"
 local NUMBER = 3
 local FEATURES = {
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
@@ -5500,6 +5500,9 @@ function wheel.strike(now)
 end
 function wheel.stop()
 	wheel.guard(false)
+	wheel.off()
+end
+function wheel.off()
 	if not wheel.on then return end
 	wheel.on = false
 	-- only what is still ours: if the game set new limits meanwhile, those stay
@@ -5592,6 +5595,8 @@ end
 -- true while the helper has the wheel or is just being asked
 function feed.run(now)
 	if not feed.use or now < feed.rest then return false end
+	if feed.page ~= page then feed.page = page if feed.id then feed.stop() feed.pause = now + 0.12 end end
+	if feed.pause and now < feed.pause then return true end
 	if not feed.id then feed.id, feed.from, feed.count, feed.live, feed.sentAt = string.format("ds%d", math.random(100000, 999999)), now, 0, false, -9 end
 	if now - feed.sentAt > 0.3 then feed.sentAt = now pcall(writefile, feed.ask, feed.id) end
 	local ok, body = pcall(function() return isfile(feed.back) and readfile(feed.back) or nil end)
@@ -5604,9 +5609,9 @@ function feed.run(now)
 			feed.turns += math.abs(by)
 			if not hold then scroll.want = math.clamp(scroll.want - by * wheel.step, 0, scroll.most) end
 		end
-	elseif not feed.live and now - feed.from > 0.6 then          -- no answer: no helper here
+	elseif not feed.live and now - feed.from > (if feed.known then 3 else 0.6) then          -- no answer: no helper here
 		feed.stop()
-		feed.known, feed.rest = false, now + 8
+		feed.known, feed.rest = false, now + (if feed.known then 1 else 8)
 		return false
 	end
 	return true
@@ -5640,6 +5645,14 @@ local function quiet(now)
 	-- THE WHEEL works whenever you point at a page that scrolls: also while you walk, are attacked or train. Only the lock on your clicks opens then
 	local fed = here and wheel.wanted() and feed.run(now)
 	if not fed and (open or feed.known ~= nil) then feed.stop() end
+	-- with the helper the game is never made deaf: one click on the menu while it was, and the wheel was gone until you clicked out of the window and in
+	-- again (the user's recording, 2026-12-23). The lock on your clicks keeps your weapon quiet instead
+	if here and feed.known then
+		wheel.off()
+		mute(false)
+		if danger then wheel.guard(false) elseif not ismouse1pressed() then wheel.guard(true, now) end
+		return
+	end
 	if here and wheel.wanted() and not fed then
 		if not wheel.on and not ismouse1pressed() then wheel.start(now) end
 		if wheel.on then
