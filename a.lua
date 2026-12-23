@@ -68,7 +68,7 @@ task.spawn(function()
 		task.wait(0.5)
 	end
 	-- a copy of this loader, so it comes back by itself after a server change
-	if not T.newest then local me = get(CFG.loader) if me and string.find(me, "dsLiveStop", 1, true) then pcall(writefile, "demonslayer_live_loader.lua", me) end end
+	if not T.newest then for _ = 1, 3 do local me = get(CFG.loader) if me and string.find(me, "dsLiveStop", 1, true) then pcall(writefile, "demonslayer_live_loader.lua", me) break end task.wait(2) end end
 	local old          -- the last version that worked, to go back to
 	if isfile(CFG.saved) and isfile(CFG.savedAs) then old = { id = readfile(CFG.savedAs), text = readfile(CFG.saved) } end
 	local fails, ready, soon = 0, nil, false
