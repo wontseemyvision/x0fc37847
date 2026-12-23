@@ -3879,7 +3879,7 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "beacb29146"
+local VERSION = "9ce0d2b837"
 local NUMBER = 3
 local FEATURES = {
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
@@ -5459,6 +5459,42 @@ function wheel.far()          -- how far the camera is from you: it looks at a p
 	local ok, d = pcall(function() return (workspace.CurrentCamera.Position - wheel.me().Character:FindFirstChild("HumanoidRootPart").Position - Vector3.new(0, 2, 0)).Magnitude end)
 	return if ok and d < 1000 then d else nil
 end
+-- with the helper: the game hears the wheel all the same (measured 2026-12-23: three notches in the menu, camera from 14.4 to 30). Its zoom limits stand still
+-- at your distance as long as the menu is open; nothing to search for. Your own limits are kept in _G, so even a stopped script gives them back
+function wheel.unpin()
+	local p = G.dsPinned
+	if not p then return end
+	G.dsPinned = nil
+	if p.job ~= tostring(game.JobId) then return end
+	local hi, lo = wheel.read("float", p.at), wheel.read("float", p.at + 4)
+	if hi and lo and math.abs(hi - p.d) < 0.001 and math.abs(lo - p.d) < 0.001 then          -- the game set new ones meanwhile: those stay
+		pcall(wheel.put, "float", p.at, p.hi)
+		pcall(wheel.put, "float", p.at + 4, p.lo)
+	end
+end
+function wheel.pin(now)
+	local at = wheel.home()
+	if not at or type(wheel.put) ~= "function" or now < (wheel.pinAt or -9) then return end
+	local p = G.dsPinned
+	if p and (p.at ~= at or p.job ~= tostring(game.JobId)) then wheel.unpin() p = nil end
+	local hi, lo = wheel.read("float", at), wheel.read("float", at + 4)
+	if not hi or not lo then return end
+	if p then
+		if math.abs(hi - p.d) < 0.001 and math.abs(lo - p.d) < 0.001 then return end
+		G.dsPinned = nil          -- new limits from the game: from the start with those
+	end
+	wheel.pinAt = now + 0.2
+	if lo < 0.4 or hi > 100000 or hi < lo then return end
+	local far = wheel.far()
+	if not far then return end
+	local d = math.clamp(far, lo, hi)
+	if wheel.kept and math.abs(wheel.kept - d) < 0.35 then d = math.clamp(wheel.kept, lo, hi) end          -- the same as last time: no creeping
+	wheel.kept = d
+	pcall(wheel.put, "float", at, d)
+	pcall(wheel.put, "float", at + 4, d)
+	G.dsPinned = { job = tostring(game.JobId), at = at, hi = hi, lo = lo, d = wheel.read("float", at) or d }
+end
+wheel.unpin()          -- left over from a script that was stopped with the menu open
 function wheel.start(now)
 	local w = G.dsWheel
 	if not w or w.job ~= tostring(game.JobId) or wheel.on or now < wheel.restAt then return false end
@@ -5648,10 +5684,12 @@ local function quiet(now)
 	-- again (the user's recording, 2026-12-23). The lock on your clicks keeps your weapon quiet instead
 	if here and feed.known then
 		wheel.off()
+		wheel.pin(now)
 		mute(false)
 		if danger then wheel.guard(false) elseif not ismouse1pressed() then wheel.guard(true, now) end
 		return
 	end
+	wheel.unpin()
 	if here and wheel.wanted() and not fed then
 		if not wheel.on and not ismouse1pressed() then wheel.start(now) end
 		if wheel.on then
@@ -6251,7 +6289,7 @@ local function frame()
 		end
 		if mine or ui.cursor.was.Visible then show(ui.cursor, if mine then 1 else 0) end
 	end)
-	if not ok then open = false mute(false) wheel.stop() feed.stop() end
+	if not ok then open = false mute(false) wheel.stop() wheel.unpin() feed.stop() end
 	if not ok and failed ~= err then failed = err print("demonslayer menu error:", tostring(err)) pcall(writefile, "demonslayer_menu_error.txt", tostring(err)) end
 end
 local conn = if X.manual then nil else game:GetService("RunService").RenderStepped:Connect(function(dt) if not dsGone() then frame(dt) end end)
@@ -6261,6 +6299,7 @@ G.dsAppStop = function()
 	feed.stop()
 	wheel.stop()
 	mute(false)
+	wheel.unpin()
 	if free.down then letgo(free.down) end
 	if conn then pcall(function() conn:Disconnect() end) end
 	for _, o in ipairs(objects) do pcall(function() o.d:Remove() end) end
