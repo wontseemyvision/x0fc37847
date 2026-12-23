@@ -5,6 +5,24 @@ if game.GameId ~= 4127666953 and not _G.dsFake then print("demonslayer: not the 
 if _G.dsAppStop and not _G.dsFake then pcall(_G.dsAppStop) end
 if not _G.dsFake then _G.dsApp = true end
 
+-- CRASH GUARD: while the game changes servers nothing here touches it any more. Every loop waits, every frame event returns at once
+local dsJob, dsGoneAt, dsIsGone = game.JobId, 0, false
+local function dsGone()
+	local now = tick()
+	if now - dsGoneAt < 0.02 then return dsIsGone end
+	dsGoneAt = now
+	local ok, id = pcall(function() return game.JobId end)
+	if ok and dsJob == "" and id ~= "" then dsJob = id end
+	dsIsGone = not ok or id ~= dsJob
+	return dsIsGone
+end
+local dsTask = task
+local task = { spawn = dsTask.spawn, delay = dsTask.delay, defer = dsTask.defer, cancel = dsTask.cancel, wait = function(t)
+	local r = dsTask.wait(t)
+	while dsGone() do dsTask.wait(0.25) end
+	return r
+end }
+
 -- ===== DEFENSE =====
 local function start_defense()
 -- demonslayer: automatic parry (F) and dodge (Q) against swings and skills, with whatever weapon (or fists) you have out.
@@ -1655,6 +1673,7 @@ function chase.findPace(me)
 	local scan, job = _G.dsScan, tostring(game.JobId)
 	local ok, list = true, scan and scan.job == job and scan.of == me.Address and scan.list
 	if not list then
+		_G.dsSearched = job
 		ok, list = pcall(getgc, { "BaseWalkSpeed", "currentSubjectDistance" })
 		if ok and type(list) == "table" then _G.dsScan = { job = job, at = tick(), list = list, of = me.Address } end
 	end
@@ -1703,7 +1722,7 @@ function chase.pace(me, now)
 	if not p or p.of ~= me.Address then
 		-- looking for it takes about 4 seconds in which nothing else runs: only when nobody is near and you do nothing
 		if not (CFG.speed and on and chase.calm and not chase.finding and not ismouse1pressed() and not _G.limbBusy and not _G.dsMenu and not mine.has.ForceField and #lp.CombatTags:GetChildren() == 0) then chase.quietAt = now
-		elseif now - (chase.quietAt or now) > 4 and now - chase.paceBorn > 6 and chase.looks < 2 and type(getgc) == "function" and type(memory_write) == "function" then
+		elseif now - (chase.quietAt or now) > 4 and now - chase.paceBorn > 6 and _G.dsSearched ~= tostring(game.JobId) and type(getgc) == "function" and type(memory_write) == "function" then
 			chase.looks += 1 chase.quietAt = now
 			chase.findPace(me)
 		end
@@ -2473,6 +2492,7 @@ local function safeStep()
 end
 local restartLoop
 conns[1] = RunService.Heartbeat:Connect(function()
+	if dsGone() then return end
 	if restartLoop then restartLoop() end
 	if chase.calm and tick() - lastStep < 0.03 and not ismouse1pressed() then return end          -- nobody around: a lighter pace
 	safeStep()
@@ -2905,7 +2925,7 @@ local function turn()
 		if #lines > 0 and now - writtenAt > 0.5 then writtenAt = now appendfile(CFG.log, table.concat(lines, "\n") .. "\n") lines = {} end
 end
 -- on the game's own picture signal: a loop of its own can die right after the start (seen with the limb trainer on 2026-12-23)
-local turnConn = game:GetService("RunService").Heartbeat:Connect(turn)
+local turnConn = game:GetService("RunService").Heartbeat:Connect(function(dt) if not dsGone() then turn(dt) end end)
 _G.demonEyeStop = function()
 	running = false
 	pcall(function() turnConn:Disconnect() end)
@@ -3142,6 +3162,7 @@ local function pick(now, root, view)
 end
 -- on the picture signal: WorldToScreen only works there
 local conn = run.RenderStepped:Connect(function()
+		if dsGone() then return end
 	local now = tick()
 	local dt = math.clamp(now - last, 0.001, 0.1)
 	last = now
@@ -3614,7 +3635,7 @@ local function turn()
 end
 -- everything runs on the game's own picture signal. A loop of its own died right after the start whenever the autoexec file started this
 -- script (seen 2026-12-23: F3 was noticed twice, but the loop had stopped 26 s earlier); where it does live, it only helps along
-lookConn = game:GetService("RunService").Heartbeat:Connect(turn)
+lookConn = game:GetService("RunService").Heartbeat:Connect(function(dt) if not dsGone() then turn(dt) end end)
 task.spawn(function() while running do turn() task.wait(0.004) end end)
 _G.limbTrainStop = function()
 	running = false
@@ -5264,7 +5285,7 @@ function wheel.take(list)
 	local out = {}
 	for _, e in ipairs(list) do
 		local v = tonumber(e.value)
-		if e.key == "currentSubjectDistance" and e.type == "number" and e.addr and v and v >= 0.5 and v <= 1000 and v ~= 12.5 then out[#out + 1] = e.addr end          -- 12.5: the pattern every camera starts from
+		if e.key == "currentSubjectDistance" and e.type == "number" and e.addr and v and v >= 0.5 and v <= 1000 then out[#out + 1] = e.addr end          -- 12.5: the pattern every camera starts from
 	end
 	if #out == 0 then for _, e in ipairs(list) do if e.key == "currentSubjectDistance" and e.type == "number" and e.addr and tonumber(e.value) == 12.5 then out[#out + 1] = e.addr end end end
 	if #out > 0 and #out <= 12 then G.dsWheel = { job = tostring(game.JobId), list = out } return true end
@@ -5287,12 +5308,13 @@ function wheel.find(now)
 		busy = me.Character == nil or me.Character:FindFirstChildOfClass("ForceField") ~= nil or (tags ~= nil and #tags:GetChildren() > 0)
 	end
 	if busy then wheel.calmAt, wheel.said = now, nil return end
-	if wheel.looks >= 4 then return end
+	if wheel.looks >= 4 or open or G.dsSearched == job then return end
 	-- the menu is open and you point at something that scrolls: you need it now. Say so first, then look
 	if open and not wheel.said then wheel.said = now toast("Scroll wheel", "Getting ready, about 10 seconds", "ready") end
 	if now - wheel.calmAt < (if open then 1 else 6) then return end
 	wheel.looks += 1
 	wheel.calmAt = now + 20 * wheel.looks
+	G.dsSearched = job
 	local ok, found = pcall(look, { "BaseWalkSpeed", "currentSubjectDistance" })
 	if ok and type(found) == "table" then
 		G.dsScan = { job = job, at = tick(), list = found, of = if X.G then 0 else me.Character.Address }
@@ -5903,7 +5925,7 @@ local function frame()
 	if not ok then open = false mute(false) wheel.stop() end
 	if not ok and failed ~= err then failed = err print("demonslayer menu error:", tostring(err)) pcall(writefile, "demonslayer_menu_error.txt", tostring(err)) end
 end
-local conn = if X.manual then nil else game:GetService("RunService").RenderStepped:Connect(frame)
+local conn = if X.manual then nil else game:GetService("RunService").RenderStepped:Connect(function(dt) if not dsGone() then frame(dt) end end)
 wheel.born = tick()
 G.dsAppStop = function()
 	running = false
