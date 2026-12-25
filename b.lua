@@ -8178,7 +8178,7 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "9c3bcb790e"
+local VERSION = "8a1ff8d4cd"
 local NUMBER = 3
 local FEATURES = {
 	{ key = "xparry", page = "extras", icon = "parry", title = "Stronger parrying", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "defense" },
@@ -10854,4 +10854,25 @@ if not _G.dsFake then
 		if not ok then print("demonslayer: " .. name .. " did not start: " .. tostring(err)) end
 	end
 end
+-- RENEW: an older loader started this. The newer one is fetched as soon as there is no battle, and takes over without stopping anything
+if not _G.dsRenewing then
+	_G.dsRenewing = true
+	task.spawn(function()
+		task.wait(6)
+		for _ = 1, 600 do
+			local L, sw = _G.dsLiveState and _G.dsLiveState(), _G.dsLiveSwitch
+			if not L or not _G.dsLiveStop or (sw and (sw.rev or 0) >= 2) then break end
+			local tags = game:GetService("Players").LocalPlayer:FindFirstChild("CombatTags")
+			if L.busy == nil and not (tags and #tags:GetChildren() > 0) then
+				local ok, s = pcall(httpget, (_G.dsLiveTest and _G.dsLiveTest.raw or "https://raw.githubusercontent.com/wontseemyvision/x0fc37847/main/") .. "a.lua?2")
+				local n = ok and type(s) == "string" and tonumber(string.match(s, "local REV = (%d+)"))
+				local run = n and n >= 2 and string.find(s, "dsLiveStop", 1, true) and loadstring(s, "loader") or nil
+				if run then pcall(writefile, "demonslayer_live_loader.lua", s) run() break end
+				task.wait(15)
+			else task.wait(0.5) end
+		end
+		_G.dsRenewing = nil
+	end)
+end
+-- RENEW END
 start_app()

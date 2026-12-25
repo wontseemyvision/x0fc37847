@@ -1309,8 +1309,8 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "f2b70c3a9f"
-local NUMBER = "3.49"
+local VERSION = "e3df148dea"
+local NUMBER = "3.51"
 local FEATURES = {
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, fixed = false, sec = nil, needs = nil },
 	{ key = "defense", page = "defense", icon = "combat", title = "Defense", default = true, home = true, spends = false, binds = false, chips = false, fixed = false, sec = nil, needs = nil },
