@@ -2742,6 +2742,4305 @@ print("demonslayer defense loaded")
 end
 
 -- ===== DEMON EYE =====
+local function start_defense_new()
+-- demonslayer: automatic parry (F) and dodge (Q) against swings and skills, with whatever weapon (or fists) you have out.
+-- Mouse 4 turns it on and off. Stop it with _G.fistParryStop()
+if _G.fistParryStop then pcall(_G.fistParryStop) end
+
+local CFG = {
+	keyToggle = 0x05,       -- Mouse 4
+	parry = true,           -- press F against attacks
+	quick = false,          -- everything you walk, run and swing is 10 % quicker
+	glide = true, glideStep = 0.45, glideEvery = 0.075, quickStep = 0.5, quickEvery = 0.1,          -- your own WASD while you swing: the game slows you to 65 %, this gives it back
+	lungeStep = 1.9, lungeEvery = 0.036, easeIn = 0.55, lungeStay = { ["Kick Course"] = 1.25, ["Leap Kick"] = 0.8, ["Claw Strike"] = 0.7 },
+	burst = { 0.5, 0.9, 1.1, 1.1, 0.8, 0.5 }, burstAgain = 0.8, hitBackLate = 0.5,
+	timingBy = 0, feintBy = 1, followBy = 1, turnBy = 1, returnBy = 1,          -- the buttons in the menu: seconds a parry goes earlier (+) or later (-), and shares of the usual number
+	rangeBy = 1,          -- the detection range slider: 1 = the measured distances. Every distance at which somebody or an attack is noticed goes through chase.wide / chase.armFar
+	speedBy = 0.15, backBy = 1,          -- the two sliders: how much faster than the game you walk, and the pace around somebody (1 = as tuned)
+	-- the game puts you back when you are too fast; its limit is not known. 31 studs/s was run for long without that (own logs), 44 only for moments
+	safeTop = 35, safeRun = 38, safeLeast = 27, safeJerk = 1500,          -- studs/s you may really reach, after somebody who runs himself, the lowest it learns; how softly a chase speeds up
+	speed = true, paceNormal = 16, paceWalk = 18.4, paceFight = 21, paceTop = 36, paceMost = 32, skillMost = 42, paceUp = 55, paceDown = 45,     -- the game's number, yours, while swinging, highest, studs/s you may really reach, change per second
+	-- HUNTING someone who runs: their speed plus some, also while you hold W yourself. Below the dash (55)
+	huntMost = 44, huntSwing = 28, huntTop = 42, huntUp = 110, huntDown = 130, huntFar = 36, huntStop = 3.6, huntReach = 8.4,          -- studs/s, the same in a swing, the game's number at most, its change per second, studs
+	runStop = 4.2, runAgain = 6.2,          -- studs: stops this close, sets off again from this far
+	viewScale = 0.5, viewSoft = 0.26, viewTop = 480, viewIn = 5, viewSoft2 = 0.29, viewIn2 = 3.5, viewRamp = 5000, paceJerk = 2500, paceEase = 20, keyRest = 0.05, wayEase = 0.03,          -- degrees per pixel at first (Roblox default), share per picture, degrees per second, close enough
+	yoursFor = 0.3,          -- seconds the script keeps its feet still after a key of yours
+	backside = true, backFar = 13, backMost = 42, backSwing = 27, backFree = true,          -- from how far, studs/s at most, in a swing, also when nothing holds them
+	backStep2 = 1.05, backEvery2 = 0.036, backNear = 3.9, backWide = 30, backArc = 72, backHold = 0.35,          -- seconds the move goes on after its reason is gone
+	pushUp = true, pushStep = 1.6, pushEvery = 0.036, pushTo = 5,
+	skillLunge = true,      -- a quick push towards the opponent when you use a skill that barely moves you
+	-- seconds from the skill's start to its hit, the middle of what was learned from others using it (demonslayer_skills.txt)
+	lunges = { ["Claw Strike"] = 0.30, ["Kick Course"] = 0.31, ["Leap Kick"] = 0.51 },
+	lungeStop = 3.8,        -- studs in front of them where it ends
+	lungeFar = 27,          -- no lunge at someone further away
+	-- when each hit of a skill comes (Kick Course: three), the speed the script counts on, studs/s at most around them (your view has to keep up), degrees you look past them at most
+	skillHits = { ["Kick Course"] = { 0.31, 0.70, 1.10 } }, skillPace = 24, skillRound = 25, skillOff = 50, skillArc = 50, openWide = 35,
+	lungeTop = 48,          -- studs per second at most; your dash has 55
+	skillHelp = true,       -- press a skill key of yours again when the game swallowed it
+	flow = true, flowGap = 0.01, flowExit = 0, flowBack = true, flowNear = 13,
+	keyParry = 0x46,        -- F  (from the game's settings, 2026-12-22; feint is the right mouse button)
+	keyDash = 0x51,         -- Q
+	keyRun = 0xA0,          -- left shift  (all four are read from the game's own key settings when it starts)
+	-- SWINGS, measured 2026-12-22: a marker appears when the swing starts, "feintTrigger" about 0.185 s later, the hit about 0.185 s after that
+	windup = 0.185,
+	gap = 0.195,
+	-- PARRY, measured over real fights on 2026-12-22: up about 0.10 s + ping after the press (learned while playing). Up 0.04-0.19 s before
+	-- the hit it parried; up 0.22-0.26 s before, the hit was only blocked, and F stayed locked while the next swing came in
+	inside = 0.10,          -- aim to have the parry up this long before the hit
+	-- FEINTS: a swing or skill can be taken back until it lands, and the attacker then carries "FeintCD" and cannot feint again for a while.
+	-- Against someone who feints, the parry waits until the last safe moment, so more feints show themselves first
+	insideFeint = 0.10,
+	feinter = 0.2,          -- share of cancelled attacks that makes someone a feinter
+	window = 0.19,          -- of 91 measured hits: up 0-0.20 s before = parried, 0.24 s and more = never
+	windowAfter = 0.48,
+	futile = 0.04,          -- of 37 presses later than 0.10 s before the hit none worked (usual delay 0.15), and each cost the next parry: no press later than the delay minus this
+	learnTiming = true,     -- keeps learning from your fights how early a press works best
+	timingFile = "ds_new_timing.txt",          -- for your fists
+	weaponFile = "ds_new_weapons.txt",         -- for every other weapon
+	pressure = true,        -- they attack again and again: your held click waits until their next attack is dealt with (52 of 379 answers failed on an own swing)
+	pressureFor = 0.5,      -- ...but never longer than this at a time
+	-- LITTLE DAMAGE FIRST, from 104 hits you took: a swing that began while their attack was already on its way got you hit 50-73% of the time, a combo
+	-- 3%. Such a swing can't be parried out of or taken back in time, so it must not start: nobody open = wait this long for their attack first
+	-- OFF: over 40-odd simulated fights waiting took 42 hits against 44 without, and dealt 12% less damage (2026-12-23)
+	careful = false, carefulFor = 1.2,
+	parryAgain = 0.84,      -- seconds before the game accepts the next one
+	busyFor = 0.64,         -- measured: from the start of your own swing until the game accepts F again
+	early = 0.13,           -- while you are attacking, grab the first free moment: the parry may go up this long before the hit
+	retry = 0.04,           -- the game ignores F while you swing or are stunned: press again this often until it takes it
+	-- YOUR OWN ATTACKS, measured over 26 cancelled swings: the parry is up about 0.10 s + the usual delay after the swing could be cancelled
+	feint = true,           -- cancel your own swing (right click), but only when the parry can still make it
+	feintLock = 0.15,       -- F: seen 0.16-0.36 s after a cancel. A dash has no such wait, so right after a cancel the script dodges
+	dashLock = 0.06,
+	-- YOUR FINGER DECIDES. Matcha can't tell your finger from a click of the script, so after a scripted release your letting go was invisible and it
+	-- went on swinging. Now a held M1 is never released by the script: when the game forgot it (after a stun or parry) it is tapped again, up and
+	-- down in one go and only while the button is down. So the moment you let go the button is up, and nothing can press it for you (2026-12-23)
+	keepHold = true,
+	keepEvery = 0.2,        -- seconds between two taps
+	maxClicks = 4,          -- for one hit back or one real swing after a feint
+	lateCancel = 0.15,      -- with a slow weapon: how much too late a cancel may seem and still be tried
+	cancelTook = 0.12,      -- right click until your hands are free; learned while playing. In 33 of 46 fights' cancels the hit still came: too late
+	-- FEINTING THEM, from 99 blocks seen in your fights: 75 were a parry on your swing, about 0.13 s after the block went up. Reacting to the
+	-- block is too late half the time, so against someone who guards your swings the feint comes first and the real swing follows at once
+	smartFeint = true,
+	feintFrom = 0.25,       -- never below this chance that they guard. Above it chase.worth() weighs a feint against a real swing
+	waitShut = true,       -- hold a real swing back while the only one in reach has a fresh guard: fewer hits in every comparison
+	feintNear = 2.5, feintGone = 4,          -- a feint only this much inside your reach (studs), and never when they move away faster than this (studs/s)
+	openFor = 0.60,         -- seconds after your parry in which nobody could guard yet: hits that landed 0.65 to 0.8 s after it were parried 17 of 23 times
+	feintLast = 0.15, firstAfter = 5, feintHits = 2,          -- hits that really did damage to someone before a feint against them; counted anew after every feint
+	feintBack = 0.35,       -- after they parried you: how often the next swing is a feint
+	feintCost = 0.55,       -- what the lost time is worth, in landed hits
+	feintAt = 0.02,         -- seconds after the swing can be cancelled; keeps learning. At 0.055, 6 of 13 feints came too late and none got no reaction
+	feintPause = 1.5,       -- seconds between two feints (the game's own wait is 1.54 and is watched too); the swing after a feint is always a real one
+	follow = true,          -- the real swing after a feint, also after one you do yourself with the right mouse button
+	-- HITTING BACK, from 90 parries in your fights: swings begun 0.15-0.3 s after the parry landed 12 of 17 times, at 0.6-0.9 s only 1 of 8
+	hitBack = true,         -- the moment you parry someone, your held (or just made) click turns into a swing
+	hitBackFor = 0.7,       -- seconds it keeps trying
+	hitBackAgain = 0.10,    -- no swing this long after the click: the game swallowed it, click again
+	stunnedFor = 0.8,       -- how long a parried opponent can't defend; learned while playing
+	followFor = 1.3,        -- seconds it may wait for an opening (they attack first, step out of reach, or you are stunned)
+	guardOpen = 0.20,       -- a raised guard parries this long, afterwards...
+	strikeAfter = 0.95,     -- a real hit has to land this long after their guard went up: 13 of 14 landed at 0.97-1.08 s, 1 of 10 before 0.93 s
+	guardSpent = 0.86,      -- ...they can't parry again until this long after it went up
+	xWalk = false,           -- walk up to people who don't run away, a bit slower
+	xList = false,           -- the React list decides alone, players before NPCs
+	xOnlyM1 = false,         -- never a hit without the finger on M1
+	xEarly = false,          -- parry earlier while the game swings for you
+	xDemon = false,          -- the long list of Demon attacks, second hits of a skill
+	xFlail = false,          -- the slow rhythm of Axe and Flail
+	xTrick = false,          -- guesses feints from the situation
+	xOpen = false,           -- skills go around to an open side, moves behind somebody last longer
+	alone = 150, aloneLate = 80,          -- studs without anybody before the long search for your speed may start; chosen, not measured
+	xBoost = false,          -- every new character starts with the boost, sideways steps are as quick as forward ones
+	xCalm = false,           -- NPCs that never fight are no targets
+	xStick = false,          -- stays on somebody who backs away
+	xFree = false,           -- the same pace in a fight as outside of one
+	xDodge = false, dodgeFor = 1.6, fakeHold = 0.7, awayTo = 13, awayPace = 26,          -- dash away from the attack after a feint; seconds a feint is remembered
+	xLimb = false, limbAway = 17, limbFar = 45, limbMore = 12, limbFor = 1.6, limbWait = 1.5, limbPace = 30,          -- away from whoever cut you: studs, from how far somebody still counts, how much further when they reach that far; seconds, how long it waits for your hands, studs/s
+	xAngle = false, tradeMany = 3, tradeFor = 6, angleFor = 2.4, angleSide = 78, angleOut = 0.3,          -- exchanges without damage that count as stuck, within so many seconds; how long a new angle is kept; degrees off their back that are their side; seconds of stepping out first, every other time
+	xAround = false, aroundHold = 0.25, aroundFlat = 150, guardMost = 1.6,          -- seconds a turn survives a stun, a parry or an attack; from how many degrees off their back both ways count as equally short; longest wait for a raised guard
+	xHand = false,           -- the Hand Demon: two hits per swing from far away, dash out of his Guardbreak
+	xRead = false, readLate = 0.10, readFrom = 0.12, readFull = 0.3,          -- waits out likely feints, dashes the attack after one
+	xSmart = false,          -- can't defend: from the front. Guarding: around them, both sides
+	stickFrom = 2, stickStart = 4.8, stickEnd = 3.4, stickHold = 0.45, stickLeast = 5, runLook = 32, runSwing = 21, runOver = 7,          -- studs/s that count as backing away; studs from which it follows them, where it settles; seconds it stays with them after they stop; slowest walk; the most anyone sees you run and move in a swing (the game's own sprint is 25), or this much more than they run
+	paceSteady = 22, smartKeep = 3.5, smartSide = 126, smartLean = 40,          -- the game's number for a new character; seconds a guard is remembered; from how many degrees off their back both ways are open; degrees it may stop short of their back
+	bare = false, bareTill = 1.25, bareNear = 13, bareFollow = true, feintCalm = 0,
+	stroll = 0.95,          -- share of the speed while circling within 7 studs of somebody who isn't running; full speed again from 10 studs on
+	heldAim = 0.17, holdAim = 0.15,          -- the game swings for you while you hold: the parry aims at least this long before the hit
+	cutIn = false, cutReach = 7.5,         -- against slow weapons, let your swing go through when it lands first: more hits, but 42 taken instead of 31 in pretend fights
+	baitBlock = true,       -- they raise a block early in your swing: take the swing back
+	baitUntil = 0.07,       -- later than this the cancel lost the race in 8 of 15 cases: go through with the swing instead
+	dodgeBusy = 0.38,       -- a dodge and a parry never overlap: F is locked this long after a dash
+	-- DODGE, measured: protects from about 0.10 s after the dash, for about 0.20 s; the next one is possible after 1.6 s
+	dash = true, dashLeast = 0.15,            -- later than this a dash never helped (8 of 8 were hit, 2026-12-24) and is missing for the next attack; only for what can't be parried, or when a parry can't be ready in time
+	dashLead = 0.17,
+	dashCooldown = 1.6,
+	-- after a dodge: run back with the game's own sprint. The dash (55 studs/s) lasts 0.35 s; the run is already pressed when it fades out
+	comeBack = true, backAfter = 0.2, backLate = 0.3, backFor = 0.9, backTo = 6, backStep = 1.7, backEvery = 0.036,
+	-- HANDS-FREE: while you hold left click it also walks you into reach and turns you to them. 6 of 10 misses were from 19 studs and more
+	chase = true,           -- your own W A S D always wins
+	chaseFar = 24,          -- studs: nobody farther away is followed
+	chaseNear = 4.5, chaseAgain = 7,          -- walks until this close, and starts again from this far
+	chaseYours = 0.5,      -- seconds it stays out after a movement key of yours
+	-- WHO COUNTS
+	npcs = true,            -- NPCs attack you as well
+	slayers = true,         -- react to slayers
+	demons = false,         -- react to demons (hybrids fight with breathing, so they count as slayers)
+	reach = 10.5,           -- studs for a swing (hits measured up to 9.4; lunges started from 12.4)
+	lunge = 15,             -- the same when they face you
+	memory = 0.35,          -- seconds an attacker still counts after facing you in reach
+	watch = 60,             -- skills are learned from fights this close
+	-- SKILLS
+	skillReach = 14,        -- studs, the least that counts as in range
+	skillLeast = 0.15,      -- a hit sooner than this after the start was not seen from its start: nothing is learned from it (36 such times got in before)
+	skillFar = 20,          -- farthest a skill counts, whatever was seen once: of 11 parries for skills from 10+ studs, 8 were not needed
+	skillGuess = 0.29,      -- a skill never seen: parry for this moment (13 skills measured: 0.24-0.55 s)...
+	skillLate = 0.53,       -- ...and dodge for this one if it still hasn't landed
+	-- COUNTERS, measured: after someone parries you, their answer lands 0.47-0.62 s later and the game takes your F again from about 0.43 s
+	counterFor = 1.0,       -- seconds in which their next attack is treated as that answer
+	skillWait = 2.4,        -- YOUR skills: seconds in which a key the game swallowed is pressed again. 1.6 was over before the stun and the counter after a parry were: 11 of 56 never started (2026-12-24)
+	keysFile = "ds_new_mykeys.txt",
+	movesFile = "ds_new_skills.txt",
+	peopleFile = "ds_new_players.txt",
+	history = "demonslayer_history.txt",
+	again = "demonslayer.lua",         -- started again by itself after you change servers
+	stay = "demonslayer_stay.txt",
+	hold = 0.03,
+	log = "fist_parry_log.txt",
+}
+-- seconds from start to hit, farthest hit in studs, times parried: seen in game on 2026-12-22
+local SEEN = {
+	["360° Slash"] = { 0.319, 12.3, 9 },
+	["Bisection"] = { 0.236, 20, 9 },
+	["Blade Screen"] = { 0.316, 12.8, 9 },
+	["Blood Grab"] = { 0.408, 15.1, 0 },
+	["Claw Strike"] = { 0.315, 11.3, 4 },
+	["Cleave"] = { 0.301, 20, 9 },
+	["Dashing Draw"] = { 0.525, 20, 9 },
+	["Dashing Strike"] = { 0.542, 18.8, 9 },
+	["Dashing Vertical Strike"] = { 0.538, 20, 9 },
+	["Deflecting Slash"] = { 0.212, 20, 9 },
+	["Fancy Draw"] = { 0.372, 20, 9 },
+	["Horizontal Cut"] = { 0.356, 20, 9 },
+	["Kick Course"] = { 0.285, 20, 0 },
+	["Leap Cut"] = { 0.458, 17.4, 9 },
+	["Leap Kick"] = { 1.044, 14.0, 2 },
+	["Left Ascending Slash"] = { 0.255, 14.7, 9 },
+	["Left Blade Sweep"] = { 0.254, 18.7, 9 },
+	["Low Sweep"] = { 0.322, 15.3, 9 },
+	["Puncturing Stab"] = { 0.359, 5.9, 3 },
+	["Razor Slash"] = { 0.306, 16.6, 9 },
+	["Reverse Deflecting Slash"] = { 0.210, 17.7, 9 },
+	["Right Ascending Slash"] = { 0.281, 18.8, 9 },
+	["Right Blade Sweep"] = { 0.261, 20, 9 },
+	["Rising Vertical Slash"] = { 0.268, 20, 9 },
+	["Shifting Thrust"] = { 0.276, 20, 9 },
+	["Shoot"] = { 0.320, 11.3, 7 },
+	["Surface Slash"] = { 0.531, 20, 9 },
+	["Thrust"] = { 0.316, 13.7, 9 },
+	["Vertical Slash"] = { 0.372, 20, 9 },
+	["Whirling Rising Slash"] = { 0.319, 19.3, 9 },
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Store = game:GetService("ReplicatedStorage")
+local events = Store:FindFirstChild("EVENTS")
+if not events or not events:FindFirstChild("Block") then
+	print("demonslayer: not a demon slayer server, not starting")
+	return
+end
+
+local lp = Players.LocalPlayer
+local running, on = true, true
+local conns, foes, held = {}, {}, {}
+local trip = nil                 -- the dodge that is under way
+local lastDash, toggleDown = -9, false
+local stats = { swings = 0, skills = 0, parry = 0, dash = 0, hits = 0, stopped = 0, feints = 0, ignored = 0, blocks = 0, parried = 0, counters = 0, baited = 0, held = 0, steps = 0, slowest = 0, spent = 0 }
+local lines, t0 = {}, tick()
+stats.fooled, stats.landed, stats.guarded = 0, 0, 0
+-- earlier fights are kept, so they can be studied later
+if isfile(CFG.log) then
+	local before = (if isfile(CFG.history) then readfile(CFG.history) else "") .. "--- fight\n" .. readfile(CFG.log)
+	writefile(CFG.history, string.sub(before, -300000))
+end
+writefile(CFG.log, "")
+
+local function log(text) lines[#lines + 1] = string.format("%.3f %s", tick() - t0, text) end
+local function short(name) return string.sub(name, 1, 12) end
+
+-- your own key settings
+do
+	local folder = Store:FindFirstChild("Settings")
+	local special = { LeftShift = 0xA0, RightShift = 0xA1, LeftControl = 0xA2, LeftAlt = 0xA4, Space = 0x20, Tab = 0x09, CapsLock = 0x14 }
+	for setting, key in pairs({ ["Block/Parry"] = "keyParry", ["Dash/Dodge"] = "keyDash", ["Run"] = "keyRun" }) do
+		local value = folder and folder:FindFirstChild(setting)
+		local name = value and value.Value
+		if type(name) == "string" then
+			if string.match(name, "^%u$") then CFG[key] = string.byte(name) elseif special[name] then CFG[key] = special[name] end
+		end
+	end
+end
+
+-- READING A CHARACTER, measured: asking for a child that isn't there takes about 2 ms, and a fight needs dozens of answers at a time. So every
+-- character is read once per step instead: the permanent parts come first in its list, the tags of a fight are added behind them
+local function coded(name) return #name == 8 and string.match(name, "^%u+$") ~= nil end
+local TAGS = {}
+for _, n in ipairs({ "Stun", "Hit", "Parried", "Blocking", "parryEvent", "blockEvent", "feintTrigger", "feintMove", "FeintCD", "Feinting", "NoSwing", "UsingSkill", "DidParry", "PostParry",
+	"isDashing", "PauseCharacter", "NoBlock", "StopBreath", "SlowBreath", "BreathCD", "BreathHit", "Highlight", "RollTest", "NoRotate", "NoWeapon", "BDAMove", "ForceEquip", "NoFootsteps",
+	"GuardbrokenState", "PingParry", "Parry", "skillTemplate", "Disabled", "NoDash" }) do TAGS[n] = true end
+local function passing(n) return TAGS[n] or coded(n) or string.match(n, "^Move%u") ~= nil or string.match(n, "^AnimationFX") ~= nil end
+local function look(eye, model, now)
+	local kids, has = model:GetChildren(), {}
+	local count, base = #kids, eye.base
+	-- tags are added at the end: same number and same last one = nothing changed, so no names have to be read
+	local tail = kids[count]
+	local tailAt = tail and tail.Address
+	if base and count == eye.count and tailAt == eye.tailAt and now < eye.again and tail and tail.Name == eye.tailName then return eye.has end
+	eye.count, eye.tailAt, eye.tailName = count, tailAt, tail and tail.Name
+	if not base or count < base or now >= eye.again or (base > 0 and kids[base].Name ~= eye.edge) then
+		base = count
+		local edge = false
+		for i, c in ipairs(kids) do
+			local n = c.Name
+			if n then
+				if passing(n) then
+					if i - 1 < base then base = i - 1 eye.edge = edge end
+					has[n] = has[n] or c
+				end
+				edge = n
+			end
+		end
+		if base == count then eye.edge = edge end
+		eye.base, eye.again = base, now + 4 + math.random()
+	else
+		for i = base + 1, count do
+			local n = kids[i].Name
+			if n then has[n] = has[n] or kids[i] end
+		end
+	end
+	eye.has = has
+	return has
+end
+local mine = { has = {} }        -- you, read the same way
+
+local label = Drawing.new("Text")
+label.Size = 16
+label.Outline = true
+label.Color = Color3.fromRGB(255, 170, 210)
+label.Position = Vector2.new(20, 300)
+label.Visible = not _G.dsApp
+
+local function tap(key, now)
+	if held[key] then return end
+	if key == CFG.keyParry and iskeypressed(key) then keyrelease(key) end          -- you hold F yourself: only a new press can parry
+	if _G.dsMuted then _G.dsMuted = nil setrobloxinput(true) end          -- the open menu had the keys
+	keypress(key)
+	held[key] = now + CFG.hold
+end
+
+-- S and Q in the same moment: the game takes the direction from the keys that are down when Q arrives, so the dash starts at once
+local endTrip
+-- one table for the whole hands-free part: a script may only have 200 names of its own, and this one is close to that
+local chase = { keys = {}, let = {}, yours = -9, looked = -9 }
+local function dodge(foe, now, hit)
+	endTrip("cut short")
+	chase.release()          -- its keys must not look like your steering
+	local steering = iskeypressed(0x41) or iskeypressed(0x44)
+	if not steering and not iskeypressed(0x53) then tap(0x53, now) end
+	tap(CFG.keyDash, now)
+	trip = { at = now, hit = hit, foe = foe, keys = {}, looked = -9, forward = iskeypressed(0x57), yours = steering }
+end
+
+function endTrip(why)
+	local t = trip
+	trip = nil
+	if not t then return end
+	for key in pairs(t.keys) do keyrelease(key) end
+	if t.began then if t.from > CFG.backTo then stats.returned = (stats.returned or 0) + 1 end log(string.format("return %s  %.2f s  from %.1f to %.1f studs  top speed %.0f", why, tick() - t.began, t.from, t.dist or t.from, t.top)) end
+end
+
+-- the way back is your own running, steered with the same keys you would use: no pushed movement, so the animations blend by themselves
+local function comeBack(root, now)
+	local t = trip
+	if not t then return end
+	local age = now - t.at
+	-- not before the attack you dodged is over
+	if age < CFG.backAfter / CFG.returnBy or (age < CFG.backLate + 0.15 and now < (t.hit or t.at + CFG.backLate) + 0.03) then return end
+	if not CFG.comeBack or not isrbxactive() then endTrip("yours") return end
+	if mine.has.Stun then endTrip("stunned") return end
+	-- walking away from them is your decision; every other key of yours just goes along
+	if iskeypressed(0x53) and not t.keys[0x53] and not held[0x53] then
+		if age > 1 then endTrip("yours") return end
+		for key in pairs(t.keys) do keyrelease(key) t.keys[key] = nil end
+		return
+	end
+	if t.began and now - t.began > CFG.backFor * math.max(CFG.returnBy, 1 / CFG.returnBy) then endTrip("timed out") return end
+	-- they are still in the middle of a skill: don't run into it
+	if not t.began and t.foe.has.UsingSkill and age < 1.2 then return end
+	if now - t.looked < 0.03 then return end
+	t.looked = now
+	local to = t.foe.root.Position - root.Position
+	local flat = Vector3.new(to.X, 0, to.Z)
+	t.dist = flat.Magnitude
+	if not t.began then
+		if t.dist > 45 then endTrip("too far") return end
+		t.began, t.from, t.top = now, t.dist, 0
+	end
+	if age > 0.4 then
+		local v = root.AssemblyLinearVelocity
+		t.top = math.max(t.top, Vector3.new(v.X, 0, v.Z).Magnitude)
+	end
+	if t.dist <= CFG.backTo then endTrip("done") return end
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local ahead = Vector3.new(view.X, 0, view.Z)
+	if ahead.Magnitude < 0.05 then return end
+	ahead = ahead.Unit
+	local way = flat.Unit
+	local front, side = ahead:Dot(way), Vector3.new(-ahead.Z, 0, ahead.X):Dot(way)
+	-- a key goes down at 0.42 and only lets go at 0.30, so it never flickers between two directions
+	local function want(key, much)
+		local down = t.keys[key]
+		if much > 0.42 and not down and not iskeypressed(key) then keypress(key) t.keys[key] = true
+		elseif much < 0.30 and down then keyrelease(key) t.keys[key] = nil end
+	end
+	want(0x57, front) want(0x53, -front) want(0x44, side) want(0x41, -side)
+	want(CFG.keyRun, if t.dist > CFG.backTo + 4 and CFG.returnBy >= 0.7 then 1 else 0)          -- the knob turned far down: you walk
+	chase.returnAt = now
+	chase.hurry(chase.closing(t.foe, way, t.dist - CFG.backTo + 1) * CFG.returnBy, now)
+end
+local function ping()
+	local ok, ms = pcall(GetPingValue)
+	return math.clamp(ok and tonumber(ms) or 50, 0, 250) / 1000
+end
+
+-- what you fight with right now, in the same order the game decides it (Info.Combat); nil = nothing is out
+local function weaponOut(me)
+	local bag = lp:FindFirstChild("Backpack")
+	local tool = bag and bag:FindFirstChild("Combat") or me:FindFirstChild("Combat")
+	if not tool or tool:GetAttribute("ToolEquipped") ~= true then return nil end
+	local forced, weak
+	for _, c in ipairs(me:GetChildren()) do
+		if c.Name == "ForceCombatStyle" then
+			if c:GetAttribute("LowPriority") then weak = weak or c else forced = forced or c end
+		end
+	end
+	forced = forced or weak
+	if forced and forced.Value and forced.Value ~= "" then return forced.Value end
+	if me:GetAttribute("Heavenly") then return "Fist" end
+	local human = me:GetAttribute("Race") == "Human"
+	if human or me:GetAttribute("Hybrid") then
+		if me:GetAttribute(if human then "FinalSelection" else "DemonFinalSelection") ~= true then return "Bokken" end
+		local variant = me:GetAttribute("WeaponVariantEnabled") and me:GetAttribute("WeaponVariant")
+		if variant and variant ~= "" then return variant end
+		local breath = me:GetAttribute("Breath")
+		return if breath and breath ~= "" then "Katana " .. breath else "Katana"        -- some breathings bring a blade of their own
+	end
+	local style = me:FindFirstChild("StyleBDALoaded")
+	local name = style and style.Value
+	if name and name ~= "" and Store.Assets.Animations.Combat:FindFirstChild(name) then return name end
+	return "Fist"
+end
+
+local weapon = nil               -- its name
+local armed = false
+local keepMoves, keepPeople, failed
+local book = {}                  -- everyone in the server by address, so nothing is looked up twice
+local function meet(model, now)
+	local name = model.Name
+	local foe = { name = name, model = model, has = {}, dist = 999, checked = -99, tryAt = 0 }
+	foe.npc = string.sub(name, 1, 4) == "NPC_"
+	foe.counts = foe.npc or name ~= lp.Name and Players:FindFirstChild(name) ~= nil
+	foe.metAt = now
+	return foe
+end
+-- THE REACT LIST DECIDES ALONE (2026-12-23): nobody gets around it any more, not after your hit, not after your own F, not while still loading.
+-- NPCs need their own tick and the one of their side; with only NPCs ticked, every NPC counts
+function chase.wanted(name, now) return chase.asked == name and now < (chase.askedTill or 0) end
+chase.HAND = { windup = 0.365, hits = { 0.82, 1.62 }, brk = 0.8, reach = { 36, 42 }, seefar = 130, inside = 0.1, dash = 0.27, letgo = false }
+function chase.isHand(foe)
+	local m = foe.model
+	local name = m:GetAttribute("NPCName")
+	local is = name == "Hand Demon"
+	if name == nil then
+		local style = m:FindFirstChild("ForceCombatStyle")
+		is = style ~= nil and string.find(tostring(style.Value), "HandDemon", 1, true) ~= nil
+	end
+	if is then log("HAND DEMON: " .. string.sub(foe.name, 1, 12) .. ", two hits per swing, dash against his Guardbreak") end
+	return is
+end
+function chase.harmless(foe)
+	local m = foe.model
+	local function get(name) return m:GetAttribute(name) end
+	local function set(name) local o = m:FindFirstChild(name) return o ~= nil and o.Value == true end
+	if get("Civ") == true or get("NoTarget") == true then return "civilian" end
+	if set("NoAI") or set("Pacify") then return "doesn't act" end
+	if get("Monster") == true then return nil end
+	local friend, mine_ = get("FriendlyToRace"), mine.model and mine.model:GetAttribute("Race")
+	if friend and friend == mine_ then return "on your side" end
+	if foe.race == "Demon" then return nil end
+	local root = m:FindFirstChild("HumanoidRootPart")
+	if m:FindFirstChildOfClass("ProximityPrompt") or (root and root:FindFirstChildOfClass("ProximityPrompt")) then return "to talk to" end
+	local breath = get("Breath")
+	if foe.race == "Human" and (tonumber(get("LVL")) or 99) <= 1 and (breath == nil or breath == "") then return "level 1, no breathing" end
+	return nil
+end
+function chase.allowed(foe)
+	if CFG.xCalm and foe.npc then
+		local now = tick()
+		if now - (foe.calmAt or -9) > (if foe.dist < 40 and foe.calm ~= "civilian" then 1.5 else 6) then          -- one that starts to fight is noticed soon
+			foe.calmAt = now
+			local was = foe.calm
+			foe.calm = chase.harmless(foe)
+			if foe.calm ~= was and foe.dist < 40 then log(string.format("%s: %s", string.sub(foe.name, 1, 12), if foe.calm then "left alone, " .. foe.calm else "counts again")) end
+		end
+		if foe.calm then return false end
+	end
+	local side = if foe.demon then CFG.demons else CFG.slayers
+	if not CFG.xList then return ((CFG.npcs or not foe.npc) and side) or chase.wanted(foe.name, tick()) end
+	if foe.npc then return CFG.npcs and (side or not (CFG.demons or CFG.slayers)) or false end
+	return foe.race ~= nil and side or false
+end
+local function survey(now)
+	local root = mine.root
+	if not root then foes = {} return end
+	local here, found, known = root.Position, {}, {}
+	if not here then return end
+	local function visit(model)
+		local at = model.Address
+		local foe = book[at] or meet(model, now)
+		known[at] = foe
+		-- met while still loading, or the old spot in memory now belongs to somebody else
+		if now - foe.metAt > 4 then
+			foe.metAt = now + math.random()
+			if model.Name ~= foe.name then foe.lost = true foe = meet(model, now) known[at] = foe
+			elseif not foe.counts then foe.counts = foe.name ~= lp.Name and Players:FindFirstChild(foe.name) ~= nil
+			elseif foe.dist < 60 then
+				local body = model:FindFirstChild("HumanoidRootPart")
+				foe.root, foe.lost = body or foe.root, body == nil
+			end
+		end
+		if foe.counts then
+			if (not foe.root or foe.lost) and now >= foe.tryAt then
+				local body = model:FindFirstChild("HumanoidRootPart")
+				foe.root, foe.lost, foe.tryAt = body or foe.root, body == nil, now + 2
+			end
+			local spot = foe.root and not foe.lost and foe.root.Position
+			if spot then
+				foe.dist = (spot - here).Magnitude
+				if foe.dist < (if CFG.xHand and foe.hand then chase.HAND.seefar else math.max(CFG.watch, chase.wide(CFG.watch))) then
+					if now - foe.checked > 10 then
+						foe.checked = now
+						local race = model:GetAttribute("Race")
+						foe.race = race
+						foe.hybrid = model:GetAttribute("Hybrid")
+						-- what they fight with: slow and long weapons have their own rhythm (chase.ARMS)
+						local arm = model:FindFirstChild("WeaponData")
+						arm = arm and arm:FindFirstChild("Type")
+						foe.weapon = arm and tostring(arm.Value) or nil
+						if CFG.xHand and foe.npc and not foe.hand then foe.hand = chase.isHand(foe) end
+						if race == nil and (CFG.xList or not foe.npc) then foe.checked = now - (if CFG.xList then 9.5 else 9) end          -- not loaded yet: look again in a second
+					end
+					foe.demon = foe.race == "Demon" and (CFG.xList or not foe.hybrid)          -- strict: hybrids too, they look like demons, so the Demons tick decides
+					foe.react = chase.allowed(foe)
+					found[#found + 1] = foe
+				end
+			end
+		end
+	end
+	for i, model in ipairs(workspace.Live:GetChildren()) do
+		local ok, err = pcall(visit, model)
+		if not ok and chase.note then chase.note(err, "people") end
+		if i % 4 == 0 then task.wait() end        -- never keep the fast loop waiting
+	end
+	table.sort(found, function(a, b) return a.dist < b.dist end)
+	book, foes = known, found
+end
+local shown = { stopped = 0, hits = 0, untilTime = 0 }
+local function show(now)
+	local text = if failed then "DEFENSE IS FIXING ITSELF - one moment" elseif not on then "DEFENSE IS OFF - press Mouse 4"
+		elseif not armed then "defense ready - take out your weapon or fists"
+		else string.format("DEFENSE ON (%s)   parried %d   dodged %d   hit %d   |   landed %d   feints that worked %d", if weapon == "Fist" then "fists" else tostring(weapon), stats.stopped, stats.dash, stats.hits, stats.landed, stats.fooled)
+	if stats.hits > shown.hits then shown.color = Color3.fromRGB(255, 120, 60) shown.untilTime = now + 0.7
+	elseif stats.stopped > shown.stopped then shown.color = Color3.fromRGB(120, 255, 150) shown.untilTime = now + 0.7 end
+	shown.hits, shown.stopped = stats.hits, stats.stopped
+	label.Text = text
+	label.Color = if failed or not on then Color3.fromRGB(255, 70, 70) elseif now < shown.untilTime then shown.color elseif armed then Color3.fromRGB(255, 170, 210) else Color3.fromRGB(200, 200, 200)
+end
+local slowAt, slowId, fistsAt = tick(), 0, -9
+local function slowLoop()
+	slowId += 1
+	local id = slowId
+	slowAt = tick()
+	task.spawn(function()
+	while running and id == slowId do
+		local now = tick()
+		slowAt = now
+		local ok, err = pcall(function()
+			local me = mine.model
+			if now - fistsAt > (if chase.resting then 0.12 else 0.4) then          -- drawing it wakes everything up
+				fistsAt = now
+				local body = me and me:FindFirstChild("Humanoid")
+				weapon = if body ~= nil and body.Health > 0 then weaponOut(me) else nil
+				armed = weapon ~= nil
+			end
+			show(now)
+			if keepMoves then keepMoves() end
+			if keepPeople then keepPeople() end
+			if #lines > 0 then
+				local text = table.concat(lines, "\n") .. "\n"
+				lines = {}
+				appendfile(CFG.log, text)
+			end
+		end)
+		if not ok then log("slow loop: " .. tostring(err)) end
+		survey(now)              -- outside the pcall: it takes breaks, and those don't work inside one
+		task.wait(0.15)
+	end
+	end)
+end
+slowLoop()
+
+-- MARKERS ---------------------------------------------------------------------------------------------------------------
+-- The game marks a running swing with a child whose name is eight random capitals, different on every server. It is recognised the first
+-- time anyone swings (you count too). While YOU swing, a value with such a name in your States folder is true: F is refused until it ends.
+local marker, busyState, blockMarker     -- a block has a marker of its own: never take that one for a swing
+local function learnMarker(has, own)
+	if not marker and not has.Blocking then
+		local found
+		for n in pairs(has) do
+			if coded(n) and n ~= blockMarker then if found then return end found = n end
+		end
+		if found then marker = found log("swing marker is " .. found) end
+	end
+	if own and not busyState then
+		local states, found = own:FindFirstChild("States"), nil
+		for _, c in ipairs(states and states:GetChildren() or {}) do
+			if coded(c.Name) and c.Value == true then if found then return end found = c.Name end
+		end
+		if found then busyState = found log("busy state is " .. found) end
+	end
+end
+
+-- SKILLS ----------------------------------------------------------------------------------------------------------------
+-- A caster carries "MoveKey" (the skill's name + an id) from the start. Whoever is hit gets "MoveDamageKey" + the same text, 0 when it was
+-- stopped. The server alone knows what can be parried, so that is learned here: parried / through = a raised parry stopped it or didn't
+-- From the players' board "Demon Hunter (Slayer Side)", 2026-12-23. t = seconds to the first hit, only ESTIMATED from the clips there (10 pictures a
+-- second, two known skills came out right within 0.05); it is replaced as soon as the skill was seen landing once. far = studs it is taken seriously from
+-- dodge: breaks a guard or grabs, so dash first. many: keeps hitting. stance: whoever hits it gets countered. calm: does no damage by itself
+chase.KNOW = {
+	["Charged Strike"] = { t = 0.72, dodge = true, must = true, far = 24 }, ["Wheelcut"] = { t = 0.30, far = 18 }, ["Skyscraper"] = { t = 0.25 },
+	["Thunderclap and Flash"] = { t = 0.55, far = 20 }, ["Thunderclap and FlashSpecial"] = { t = 0.55, far = 20 },
+	["Third Fang Devour"] = { t = 0.30, dodge = true, many = true }, ["Log Throw"] = { dodge = true, far = 20 },
+	["Constant Flux"] = { t = 0.70, many = true, far = 18 }, ["String Performance, Bursting Bloom"] = { t = 0.70, many = true, far = 18 },
+	["Unknowing Fire"] = { t = 0.53, many = true, far = 20 }, ["Unchained Butterfly"] = { many = true, far = 18 }, ["Rising Wind Storm"] = { many = true, far = 20 },
+	["Crimson Lily Counter"] = { t = 0.30, many = true, stance = true }, ["Mist Counter"] = { many = true, stance = true },
+	["Reload"] = { calm = true }, ["Power Surge"] = { calm = true }, ["Blood Transfiguration"] = { calm = true },
+}
+-- must: a mistake costs your guard or your head (Charged Strike once did 805215 damage, 2026-12-23), so it is dodged however often a parry worked before.
+-- The dash starts 0.15 to 0.20 s before the hit: real dodges of 0.16 to 0.22 s worked 6 of 8 times, earlier and later ones 1 of 7
+chase.MUST = { lead = 0.20, last = 0.15 }
+chase.MORE = {
+	          -- seen 0.40, 0.60, 0.62 and again at 1.09
+	["Swamp Dive"] = { far = 22 }, ["Swamp Spin"] = { many = true, far = 24 }, ["Swamp Domain"] = { dodge = true, far = 24 }, ["Ravage"] = { dodge = true }, ["Rock Swipe"] = { far = 20 },
+	["Dream Hand Beam Left"] = { many = true, far = 28 }, ["Dream Hand Beam Right"] = { many = true, far = 28 }, ["Dream Hand Punches"] = { many = true, far = 26 }, ["Dream Hand Smacks"] = { many = true, far = 26 }, ["Dream Hand Spears"] = { many = true, far = 28 },
+	["Enmu Blast"] = { far = 26 }, ["Leap Smash"] = { far = 24 }, ["Dragon Stomp"] = { far = 24 }, ["Full AOE Spin"] = { many = true, far = 20 }, ["Full AOE Roar"] = { far = 22 }, ["Half Full AOE Tail Whip Slash"] = { far = 20 },
+	["Large Cone AOE Slash"] = { far = 22 }, ["Cone AOE Shout"] = { far = 22 }, ["Line AOE Flying Dash"] = { far = 26 }, ["Kick Ball Line AOE"] = { far = 28 }, ["Slam Forward Backward"] = { many = true, far = 20 }, ["Spear Projection"] = { many = true, far = 26 },
+	["Spike Trap"] = { far = 22 }, ["Focused Roar"] = { far = 24 }, ["Flame Explosion"] = { far = 22 }, ["NewAkaza"] = { many = true, far = 22 }, ["Tanjiro Barrage"] = { many = true, far = 20 }, ["Gyokko Pot"] = { far = 24 }, 
+	-- only with "All Demon attacks": from the players' board, times are learned by watching
+	["Puppet"] = { dodge = true, far = 24 }, ["Puppet Slam"] = { dodge = true, far = 20 }, ["Birdcage"] = { dodge = true, far = 18 }, ["Summon Door"] = { dodge = true, far = 24 },
+	["Flesh Slam"] = { dodge = true, far = 22 }, ["Flesh Domain"] = { dodge = true, far = 24 }, ["Flesh Domain Old"] = { dodge = true, far = 24 }, ["Explosive Flurry"] = { dodge = true, many = true, far = 24 },
+	["Throat Slice"] = { dodge = true, far = 26 }, ["Obi Spike"] = { dodge = true, far = 24 }, ["Monster Guardbreak"] = { dodge = true }, ["Chokeslam Grab"] = { dodge = true },
+	["Violent Drag"] = { dodge = true, far = 20 }, ["Heel Crush"] = { dodge = true }, ["Dynamite Throw"] = { dodge = true, far = 24 }, ["Muzan Dash"] = { far = 24 },
+	["Water Prison Boss"] = { dodge = true, far = 24 }, ["Hatred Counter"] = { calm = true, stance = true }, ["Muzan Counter"] = { calm = true, stance = true }, ["Shadow Guns"] = { many = true, far = 28 },
+	["Shadow Wolves"] = { many = true, far = 26 }, ["Blood Barrage"] = { many = true, far = 20 }, ["Blood Grab"] = { many = true, far = 20 }, ["Cross Slash"] = { many = true, far = 18 },
+	["Flying Blood Blades"] = { many = true, far = 28 }, ["Circular Blood Sickles"] = { many = true, far = 28 }, ["Blood Sickles Shoot FORWARD"] = { many = true, far = 28 }, ["Blood Sickles Shoot LEFT/RIGHT"] = { many = true, far = 28 },
+	["Sixfold Temari"] = { many = true, far = 28 }, ["Widespread Strikes"] = { many = true, far = 22 }, ["Frozen Lotus"] = { many = true, far = 24 }, ["Ice Buddha"] = { many = true, far = 26 },
+	["Lightning Stream"] = { many = true, far = 26 }, ["Lightning Barrage"] = { many = true, far = 26 }, ["Electric Star"] = { many = true, far = 22 }, ["Thunderdeath"] = { many = true, far = 24 },
+	["Wings of Freedom"] = { many = true, far = 24 }, ["Wind Jump"] = { many = true, far = 20 }, ["Wind Swipes"] = { many = true, far = 24 }, ["Weeping Spears"] = { many = true, far = 28 },
+	["Crazed Wood Dragons"] = { many = true, far = 28 }, ["Ground Lunge"] = { many = true, far = 22 }, ["Muzan Slashes"] = { many = true, far = 24 }, ["Leap of Faith"] = { many = true, far = 22 },
+	["Arrow Blast"] = { far = 28 }, ["Triple Arrow"] = { many = true, far = 28 }, ["String Swipe"] = { far = 22 }, ["Triple Slash"] = { many = true, far = 18 },
+	["Ice Shards"] = { far = 28 }, ["Play Ball"] = { far = 28 }, ["Temari Spike"] = { far = 26 }, ["Water Prison"] = { far = 24 },
+	["Pillar Smash"] = { far = 26 }, ["8 Layered Obi"] = { far = 24 }, ["Obi Dash"] = { far = 24 }, ["Wind Push"] = { far = 26 },
+	["Wind Ball"] = { far = 28 }, ["Sonic Scream"] = { far = 24 }, ["Wing Rush"] = { far = 24 }, ["Air Lunge"] = { far = 24 },
+	["Impact Wave"] = { far = 26 }, ["Impact Wave 2"] = { far = 26 }, ["Lightning Strike"] = { far = 26 }, ["Triple Lightning Strike"] = { many = true, far = 26 },
+	["Crescent Lotus"] = { far = 24 }, ["Shadow Strike"] = { far = 22 }, ["Muzan Claw"] = { far = 22 }, ["Spider Spit"] = { far = 26 },
+	["Spit"] = { far = 24 }, ["Flame Rush"] = { far = 24 }, ["Flame Blast"] = { far = 28 }, ["Spike Slam"] = { far = 20 },
+	["Double Slam Spike"] = { many = true, far = 20 }, ["Quick Spike Ball Attack"] = { far = 20 }, ["Spike 360"] = { far = 18 }, ["Lung Strike"] = { far = 18 },
+	["Wolf Form"] = { calm = true }, ["Electrify"] = { calm = true }, ["Compass Needle"] = { calm = true }, ["AwakenForm"] = { calm = true },
+	["Absorb"] = { calm = true }, ["Arrow Glide"] = { calm = true }, ["Disguise"] = { calm = true }, ["Shapeshifting"] = { calm = true },
+	["Spider Form"] = { calm = true }, ["Strong Body"] = { calm = true }, ["Clones"] = { calm = true }, ["Speed Clones"] = { calm = true },
+	["Swap Style"] = { calm = true }, ["Configure"] = { calm = true }, ["Mimic"] = { calm = true }, ["Sharp Claws"] = { calm = true },
+}
+function chase.skillInfo(name) return CFG.xDemon and chase.MORE[name] or chase.KNOW[name] end
+local moves, movesChanged, casts, parryUp = {}, false, {}, {}
+chase.hitOut = 0.45
+for name, d in pairs(SEEN) do moves[name] = { times = { d[1] }, reach = d[2], parried = d[3], through = 0, late = 0 } end
+if isfile(CFG.movesFile) then
+	for line in string.gmatch(readfile(CFG.movesFile), "[^\n]+") do
+		local name, times, reach, parried, through, late = string.match(line, "^(.-)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)$")
+		if name then
+			local list = {}
+			for t in string.gmatch(times, "[^,]+") do if (tonumber(t) or 0) >= CFG.skillLeast then list[#list + 1] = tonumber(t) end end
+			moves[name] = { times = list, reach = tonumber(reach), parried = tonumber(parried), through = tonumber(through), late = tonumber(late) }
+		end
+	end
+end
+local function moveInfo(name)
+	local m = moves[name]
+	if not m then
+		local k = chase.skillInfo(name)
+		m = { times = {}, reach = if k and k.far then k.far - 4 else 0, parried = 0, through = 0, late = 0, guess = k and k.t }
+		moves[name] = m
+	end
+	return m
+end
+-- the middle of the last nine: one laggy sighting doesn't shift it
+local function hitTime(m)
+	if not m.middle or m.stale then
+		if #m.times == 0 then return m.guess end
+		local s = {}
+		for i, v in ipairs(m.times) do s[i] = v end
+		table.sort(s)
+		-- some skills have two speeds (upgrades: Kick Course 0.29 and 0.66). A parry holds about 0.26 s, so take the moment that covers the most
+		-- of what was seen, the earlier one when it is a draw, and be up before the earliest of those
+		local from, most = 1, 0
+		for i, v in ipairs(s) do
+			local n = 0
+			for k = i, #s do if s[k] <= v + 0.18 then n += 1 end end
+			if n > most then from, most = i, n end
+		end
+		m.middle, m.stale = math.min(s[from + math.floor(most / 2)], s[from] + 0.06), false
+	end
+	return m.middle
+end
+-- later hits, seconds after the skill began. Seen in fights: Kick Course 0.74 to 0.75 (4 times), 1.18 once; Claw Strike 0.80 to 0.85; Flying Strikes 0.82 once
+-- begun from far away the early hits reach nobody, only the last one does (24.1 and 18.5 studs: 1.153 and 1.184): F must be free for that one
+chase.FAR = { ["Kick Course"] = { from = 16, lands = 1.16 } }
+chase.AFTER = { ["Kick Course"] = { 0.74, 1.15 }, ["Claw Strike"] = { 0.83 }, ["Flying Strikes"] = { 0.82 } }
+-- the next hit after the first one that is still to come: from the list above, else from what was seen twice
+function chase.later(name, m, first, gone, far)
+	local best
+	if far then return if gone < chase.FAR[name].lands + 0.06 then chase.FAR[name].lands else nil end
+	local function take(v) if v > first + 0.25 and v > gone - 0.06 and (not best or v < best) then best = v end end
+	if chase.AFTER[name] then for _, v in ipairs(chase.AFTER[name]) do take(v) end return best end
+	local s = {}
+	for _, v in ipairs(m.times) do if v > first + 0.25 then s[#s + 1] = v end end
+	for _, v in ipairs(m.more or {}) do if v > first + 0.25 then s[#s + 1] = v end end
+	table.sort(s)
+	local i = 1
+	while i < #s do          -- seen twice: one laggy sighting is not a second hit
+		if s[i + 1] - s[i] <= 0.12 then
+			take(s[i])
+			local from = s[i]
+			while i <= #s and s[i] - from <= 0.18 do i += 1 end
+		else i += 1 end
+	end
+	return best
+end
+chase.moreFile = "ds_new_more.txt"
+if isfile(chase.moreFile) then
+	for line in string.gmatch(readfile(chase.moreFile), "[^\n]+") do
+		local name, many, times = string.match(line, "^([^\t]+)\t(%d)\t(.*)$")
+		if name then
+			local m = moveInfo(name)
+			m.more, m.many = {}, many == "1" or nil
+			for v in string.gmatch(times, "[%d%.]+") do m.more[#m.more + 1] = tonumber(v) end
+		end
+	end
+end
+local function parryable(m) return m.through == 0 or m.parried > m.through end
+function keepMoves()
+	if not movesChanged then return end
+	movesChanged = false
+	local out = {}
+	for name, m in pairs(moves) do
+		if #m.times > 0 then
+			local t = {}
+			for i, v in ipairs(m.times) do t[i] = string.format("%.3f", v) end
+			out[#out + 1] = string.format("%s\t%s\t%.1f\t%d\t%d\t%d", name, table.concat(t, ","), m.reach, m.parried, m.through, m.late)
+		end
+	end
+	table.sort(out)
+	writefile(CFG.movesFile, table.concat(out, "\n"))
+	if CFG.xDemon then
+		local more = {}
+		for name, m in pairs(moves) do
+			if (m.more and #m.more > 0) or m.many then
+				local s = {}
+				for i, v in ipairs(m.more or {}) do s[i] = string.format("%.3f", v) end
+				more[#more + 1] = name .. "\t" .. (if m.many then "1" else "0") .. "\t" .. table.concat(s, ",")
+			end
+		end
+		table.sort(more)
+		writefile(chase.moreFile, table.concat(more, "\n"))
+	end
+end
+local function learnHit(c, when, dist)
+	local m = moveInfo(c.name)
+	if when < CFG.skillLeast or not c.fresh then return end
+	m.times[#m.times + 1] = when
+	if #m.times > 9 then table.remove(m.times, 1) end
+	m.stale = true
+	if dist < 40 then m.reach = math.max(m.reach, dist) end
+	if c.gone then m.late += 1 end
+	movesChanged = true
+end
+
+-- YOUR OWN STATE ----------------------------------------------------------------------------------------------------------
+local up = nil                       -- since when your parry is up
+local blockSince = nil               -- since when the game makes F wait
+local first, last, tries = -9, -9, 0 -- presses for the current parry
+local upDelay = nil                  -- press to parry, learned
+local feintUntil, dashChecked, noDashUntil, wasHit = nil, true, -9, false
+local mySwing, lastBusy = nil, -9
+local lastSwing, hadCD, yourFeint = nil, false, nil
+
+local presses, busyValue, freedAt = {}, nil, -9
+local cancelTook = CFG.cancelTook
+-- YOUR WEAPON: every weapon has its own swing. The values for fists were measured; the others start from those and are learned while you
+-- fight with them (the middle of the last nine sightings, from the third one on)
+local function newKit(name) return { name = name, windup = CFG.windup, gap = CFG.gap, busyFor = CFG.busyFor, reach = CFG.reach, seen = { windup = {}, gap = {}, busyFor = {} } } end
+local kits = { Fist = newKit("Fist") }
+local kit, kitsChanged = kits.Fist, false
+local function learnKit(what, value, low, high)
+	if kit.name == "Fist" or value < low or value > high then return end
+	local list = kit.seen[what]
+	list[#list + 1] = value
+	if #list > 9 then table.remove(list, 1) end
+	kitsChanged = true
+	if #list < 3 then return end
+	local s = table.clone(list)
+	table.sort(s)
+	local middle = s[math.floor(#s / 2) + 1]
+	if math.abs(middle - kit[what]) > 0.02 then log(string.format("%s: %s is %.3f, was %.3f", kit.name, what, middle, kit[what])) end
+	kit[what] = middle
+end
+local function whatsOnMe()
+	local out = {}
+	for n in pairs(mine.has) do if not string.find(n, "^Move%u%l+Key") and not string.find(n, "^AnimationFX") then out[#out + 1] = n end end
+	return table.concat(out, ",")
+end
+local function readSelf(me, now)
+	local has = look(mine, me, now)
+	local p = has.parryEvent ~= nil
+	if p and not up then
+		up = now
+		-- which press was it? the one that fits what is known best
+		local best
+		for _, at in ipairs(presses) do
+			local took = now - at
+			if took > 0.05 and (not best or math.abs(took - upDelay) < math.abs(best - upDelay)) then best = took end
+		end
+		if best and best < 0.35 then upDelay += (math.clamp(best, 0.07, 0.26) - upDelay) * 0.2 end
+		if tries > 0 then log(string.format("parry up %.3f after the first press, %d press(es)  usual %.3f  at the press: %s", now - first, tries, upDelay, chase.atPress or "?")) end
+		tries = 0
+	elseif not p then up = nil end
+	if has.blockEvent then blockSince = blockSince or now else blockSince = nil end
+	if tries > 0 and now - last > upDelay + 0.1 then
+		log(string.format("F NOT TAKEN, %d press(es)  at the press: %s  | on you now: %s", tries, chase.atPress or "?", whatsOnMe()))
+		tries = 0
+	end
+	-- a feint you did yourself: the game puts "FeintCD" on you and the script did not cancel anything
+	local cd = has.FeintCD ~= nil
+	if cd and not hadCD then
+		local w = mySwing or lastSwing
+		if w and not w.cancelled and now - w.start < 1.5 then
+			w.cancelled, w.cancelAt, w.feinted, w.counted, w.yours = true, now, true, true, true
+			if not mySwing then freedAt = now end
+			yourFeint = w
+		end
+	end
+	hadCD = cd
+	-- your own swing
+	local trigger = has.feintTrigger ~= nil
+	if trigger then learnMarker(has, me) end
+	if busyState and not busyValue then
+		local states = me:FindFirstChild("States")
+		busyValue = states and states:FindFirstChild(busyState)
+	end
+	local marked = marker ~= nil and has[marker] ~= nil
+	local busy = trigger or marked or (busyValue ~= nil and busyValue.Value == true)
+	if busy then
+		lastBusy = now
+		-- a new swing right after the last one
+		if marked and mySwing and mySwing.ended then
+			if not mySwing.cancelled and not mySwing.skill then learnKit("busyFor", now - mySwing.start, 0.3, 1.5) end
+			mySwing = nil
+		end
+		mySwing = mySwing or { start = now, marked = marked and not trigger }
+		if has.UsingSkill then mySwing.skill = true end
+		if trigger and not mySwing.trigger and mySwing.marked and not mySwing.skill then learnKit("windup", now - mySwing.start, 0.05, 0.6) end
+		lastSwing = mySwing
+		if trigger then mySwing.trigger = mySwing.trigger or now
+		elseif mySwing.trigger and not marked then mySwing.ended = true end
+		mySwing.feintable = trigger
+	else
+		if mySwing and mySwing.trigger and mySwing.marked and not mySwing.cancelled and not mySwing.skill and not has.Stun then learnKit("busyFor", now - mySwing.start, 0.3, 1.5) end
+		if mySwing and mySwing.cancelled then
+			local took = now - math.max(mySwing.cancelAt, mySwing.trigger or 0)
+			if has.FeintCD and not has.Stun then
+				freedAt = now
+				cancelTook += (math.clamp(took, 0.05, 0.22) - cancelTook) * 0.3
+				log(string.format("hands free %.3f after the cancel  usual %.3f", took, cancelTook))
+			else
+				log(string.format("the cancel was not taken, over after %.3f  usual %.3f", took, cancelTook))
+			end
+		end
+		mySwing = nil
+	end
+end
+local function parryCovers(t, now)
+	if up then return t <= up + (if mine.has.DidParry then CFG.windowAfter else CFG.window) end
+	if tries > 0 and not mySwing and now <= first + upDelay + 0.08 then return t >= first + upDelay - 0.03 and t <= last + upDelay + CFG.window end
+	return false
+end
+-- ONE ANSWER AT A TIME. Every F and every Q goes through these two, so they can't overlap whatever happens above
+local function parrying(now)
+	return up ~= nil or held[CFG.keyParry] ~= nil or mine.has.Blocking ~= nil or (tries > 0 and now <= last + upDelay + 0.1)
+end
+local function dodging(now) return now - lastDash < CFG.dodgeBusy or held[CFG.keyDash] ~= nil end
+local function press(now)
+	if dodging(now) then return false end
+	if trip then endTrip("parry") end
+	if tries == 0 then
+		first = now table.clear(presses)
+		local n = mine.has.SuccessiveNormalParries
+		chase.atPress = whatsOnMe() .. (if n then "  in a row " .. tostring(n.Value) else "") .. (if iskeypressed(CFG.keyRun) then "  running" else "")
+	end
+	tries += 1
+	last = now
+	presses[#presses + 1] = now
+	tap(CFG.keyParry, now)
+	return true
+end
+local function dodgeCovers(t) return t >= lastDash + 0.06 and t <= lastDash + 0.36 end
+-- is the dash there for it in time? If not, a parry is the second best
+function chase.canDash(hit, now)
+	if dodgeCovers(hit) then return true end
+	return CFG.dash and hit - now > chase.MUST.last and math.max(lastDash + CFG.dashCooldown, noDashUntil) <= hit - chase.MUST.last - 0.02
+end
+
+-- THREATS -----------------------------------------------------------------------------------------------------------------
+local faced = {}
+local function inRange(foe, root, left, near, far)
+	local delta = root.Position - foe.root.Position
+	local flat = Vector3.new(delta.X, 0, delta.Z)
+	local dist = delta.Magnitude
+	local aim = if flat.Magnitude > 0.5 then foe.root.CFrame.LookVector:Dot(flat.Unit) else 1
+	-- where both of you will be when it lands
+	local move = root.AssemblyLinearVelocity - foe.root.AssemblyLinearVelocity
+	if move.Magnitude < 90 then dist = math.min(dist, (delta + move * math.clamp(left, 0, 0.3)).Magnitude) end
+	-- the slider: below 100 % every distance shrinks. Above it, the extra studs count only for what is aimed straight at you, so nobody who swings past you takes your F
+	local by = CFG.rangeBy
+	local wide = far * by
+	if by < 1 then near, far = near * by, wide end
+	if dist <= 5 or (dist <= near and aim >= 0) or (dist <= far and aim >= 0.6) or (dist <= wide and aim >= 0.88) then faced[foe.name] = tick() end
+	far = math.max(far, wide)
+	return dist <= far + 0.5 and tick() - (faced[foe.name] or -9) <= CFG.memory, dist, aim
+end
+
+-- what is known about each opponent: their timing, and how often they take an attack back
+local swings, learned = {}, {}
+local common = { windup = CFG.windup, gap = CFG.gap }        -- how swings go in this server: the starting point for someone new
+if isfile(CFG.peopleFile) then
+	for line in string.gmatch(readfile(CFG.peopleFile), "[^\n]+") do
+		local name, windup, gap, attacks, feints, blocks = string.match(line, "^(%S+) (%S+) (%S+) (%S+) (%S+) (%S+)")
+		if name then learned[name] = { windup = tonumber(windup), gap = tonumber(gap), attacks = tonumber(attacks), feints = tonumber(feints), blocks = tonumber(blocks), quick = tonumber(string.match(line, " q(%S+)$")) } end
+	end
+end
+local peopleSaved = 0
+local keepTiming
+function keepPeople(force)
+	if keepTiming then keepTiming() end
+	if not force and tick() - peopleSaved < 5 then return end
+	peopleSaved = tick()
+	local out = {}
+	for name, k in pairs(learned) do
+		if string.sub(name, 1, 4) ~= "NPC_" and k.attacks >= 5 then out[#out + 1] = string.format("%s %.3f %.3f %d %d %d", name, k.windup, k.gap, k.attacks, k.feints, k.blocks) .. (if k.quick then string.format(" q%.3f", k.quick) else "") end
+	end
+	if #out > 0 then writefile(CFG.peopleFile, table.concat(out, "\n")) end
+end
+local function knowing(name)
+	local k = learned[name]
+	if not k then k = { windup = common.windup, gap = common.gap, attacks = 0, feints = 0, blocks = 0 } learned[name] = k end
+	return k
+end
+-- THE BEST MOMENT TO PRESS, learned: for each distance to the hit (beyond the usual delay) how often it worked. The start values are 267
+-- answers from your fights; new ones count more than old ones
+local timing = {}
+for i, d in ipairs({ { 18, 30 }, { 46, 54 }, { 83, 92 }, { 45, 53 }, { 18, 22 } }) do timing[i] = { ok = d[1] * 0.4, n = d[2] * 0.4 } end
+local STEP, bestInside, timingChanged = 0.04, CFG.inside, false          -- step i stands for 0.01 + (i - 1) * STEP
+local function pickTiming()
+	local best, rate = 3, 0
+	for i = 2, 4 do
+		local ok, n = 0, 0
+		for j = i - 1, i + 1 do
+			local w = if j == i then 1 else 0.35
+			ok += timing[j].ok * w n += timing[j].n * w
+		end
+		local r = (ok + 2) / (n + 3)
+		if r > rate + (if i == 3 then 0 else 0.01) then best, rate = i, r end
+	end
+	local goal = 0.01 + (best - 1) * STEP
+	bestInside = math.clamp(bestInside + math.clamp(goal - bestInside, -0.01, 0.01), 0.10, 0.14)
+end
+if CFG.learnTiming and isfile(CFG.timingFile) then
+	local i = 0
+	for ok, n in string.gmatch(readfile(CFG.timingFile), "(%S+) (%S+)\n") do
+		i += 1
+		if timing[i] and tonumber(ok) and tonumber(n) then timing[i] = { ok = tonumber(ok), n = tonumber(n) } end
+	end
+	for _ = 1, 6 do pickTiming() end
+end
+local answered = nil                 -- the parry whose result is still open
+local function learnTiming(worked)
+	local a = answered
+	answered = nil
+	if not a or not CFG.learnTiming or a.spoiled then return end
+	local i = math.floor((a.lead - 0.01) / STEP + 0.5) + 1
+	if i < 1 or i > #timing then return end
+	timing[i].ok = timing[i].ok * 0.97 + (if worked then 1 else 0)
+	timing[i].n = timing[i].n * 0.97 + 1
+	timingChanged = true
+	pickTiming()
+	log(string.format("learned: pressing %.3f + the delay before the hit %s, now aiming for %.3f", a.lead, if worked then "worked" else "failed", bestInside))
+end
+local function keepFists()
+	if not timingChanged then return end
+	timingChanged = false
+	if kit.name ~= "Fist" then kitsChanged = true return end
+	local out = ""
+	for _, b in ipairs(kits.Fist.timing) do out ..= string.format("%.2f %.2f\n", b.ok, b.n) end
+	writefile(CFG.timingFile, out)
+end
+-- changing weapons: put the old one's values away, take out the new one's. A weapon never seen starts with what works for you right now
+kits.Fist.timing = timing
+local function takeKit(name)
+	kit.inside, kit.up, kit.cancel = bestInside, upDelay, cancelTook
+	local new = kits[name]
+	if not new then new = newKit(name) kits[name] = new end
+	if not new.timing then
+		new.timing = {}
+		-- half the weight: the start is a good guess, your real fights with this weapon soon count more
+		for i, b in ipairs(kits.Fist.timing) do new.timing[i] = { ok = b.ok * 0.5, n = b.n * 0.5 } end
+	end
+	kit, timing, answered = new, new.timing, nil
+	bestInside, upDelay, cancelTook = new.inside or bestInside, new.up or upDelay, new.cancel or cancelTook
+	log(string.format("WEAPON %s  windup %.3f  hit after %.3f  busy %.2f  reach %.1f  parry aim %.3f", name, kit.windup, kit.gap, kit.busyFor, kit.reach, bestInside))
+end
+local function keepKits()
+	if not kitsChanged then return end
+	kitsChanged = false
+	local out = {}
+	for name, k in pairs(kits) do
+		if name ~= "Fist" and k.timing then
+			local v = {}
+			for _, what in ipairs({ "windup", "gap", "busyFor" }) do
+				local t = {}
+				for i, x in ipairs(k.seen[what]) do t[i] = string.format("%.3f", x) end
+				v[#v + 1] = if #t > 0 then table.concat(t, ",") else "-"
+			end
+			local b = {}
+			for i, x in ipairs(k.timing) do b[i] = string.format("%.2f/%.2f", x.ok, x.n) end
+			out[#out + 1] = string.format("%s\t%s\t%.1f\t%.3f\t%.3f\t%s", name, table.concat(v, "\t"), k.reach, if k == kit then bestInside else k.inside or CFG.inside, if k == kit then cancelTook else k.cancel or CFG.cancelTook, table.concat(b, ","))
+		end
+	end
+	if #out > 0 then writefile(CFG.weaponFile, table.concat(out, "\n")) end
+end
+if isfile(CFG.weaponFile) then
+	for line in string.gmatch(readfile(CFG.weaponFile), "[^\n]+") do
+		local name, a, b, c, reach, inside, cancel, bins = string.match(line, "^(.-)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)$")
+		if name then
+			local k = newKit(name)
+			for what, text in pairs({ windup = a, gap = b, busyFor = c }) do
+				for x in string.gmatch(text, "[%d%.]+") do table.insert(k.seen[what], tonumber(x)) end
+				if #k.seen[what] >= 3 then local t = table.clone(k.seen[what]) table.sort(t) k[what] = t[math.floor(#t / 2) + 1] end
+			end
+			k.reach, k.inside, k.cancel, k.timing = math.min(tonumber(reach) or CFG.reach, 11), tonumber(inside), math.min(tonumber(cancel) or CFG.cancelTook, 0.18), {}
+			for ok, n in string.gmatch(bins, "([%d%.]+)/([%d%.]+)") do table.insert(k.timing, { ok = tonumber(ok), n = tonumber(n) }) end
+			if #k.timing == #timing then kits[name] = k end
+		end
+	end
+end
+function keepTiming()
+	keepFists()
+	keepKits()
+end
+-- how early the parry goes up: early when the attack is certain, late when it may be a feint
+local function cushion(foe)
+	if foe.has.FeintCD then return bestInside end
+	local k = knowing(foe.name)
+	-- the likelier a feint, the later the parry, down to the last safe moment
+	if not CFG.xTrick then return if k.feints > 0 and k.feints / math.max(k.attacks, 1) >= CFG.feinter then CFG.insideFeint else bestInside end
+	local share = math.clamp(chase.trick(k) / CFG.feinter, 0, 1)
+	return bestInside + (math.min(CFG.insideFeint, bestInside) - bestInside) * share
+end
+-- An attack ended without landing. A feint puts "FeintCD" on the attacker (it may show a frame later); without a new one it was no feint:
+-- they were stopped, or went into a block
+local ended = {}
+-- THEIR ANIMATION, read from the real position of both hands (0.08 ms a look): seconds since the swing began, then right and left hand
+-- as right, up, forward of their chest. Saved with what the swing turned out to be, to find out if a feint shows itself before it is taken back
+chase.poses = {}
+function chase.pose(s, foe, now)
+	if foe.npc or foe.dist > 18 or now - (s.poseAt or -9) < 0.015 then return end
+	s.poseAt = now
+	if s.body == nil then
+		local m = foe.model
+		local chest = m and (m:FindFirstChild("UpperTorso") or m:FindFirstChild("Torso"))
+		local a, b = chest and m:FindFirstChild("RightHand"), chest and m:FindFirstChild("LeftHand")
+		s.body = if a and b then { chest, a, b } else false
+	end
+	if not s.body then return end
+	s.pose = s.pose or {}
+	if #s.pose > 44 then return end
+	local at, a, b, frame = s.body[1].Position, s.body[2].Position, s.body[3].Position, foe.root.CFrame
+	if not at or not a or not b or not frame then return end
+	local look, side = frame.LookVector, frame.RightVector
+	a, b = a - at, b - at
+	s.pose[#s.pose + 1] = string.format("%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f", now - s.start, a:Dot(side), a.Y, a:Dot(look), b:Dot(side), b.Y, b:Dot(look))
+end
+function chase.posed(pose, what, name)
+	if not pose or #pose < 5 or #chase.poses > 80 then return end
+	chase.poses[#chase.poses + 1] = what .. " " .. name .. " " .. table.concat(pose, " ") .. "\n"
+end
+-- only written while nobody swings, a file costs a moment
+function chase.keepPoses(now)
+	if #chase.poses == 0 or next(swings) or now - (chase.poseSaved or -9) < 5 then return end
+	chase.poseSaved = now
+	local text = table.concat(chase.poses)
+	table.clear(chase.poses)
+	chase.poseSize = (chase.poseSize or (isfile("ds_new_poses.txt") and #readfile("ds_new_poses.txt") or 0)) + #text
+	if chase.poseSize < 1500000 then pcall(appendfile, "ds_new_poses.txt", text) end
+end
+local function endedEarly(foe, what, after, did, hadCooldown, cast, pose)
+	ended[#ended + 1] = { pose = pose, cast = cast, foe = foe, what = what, after = after, did = did, had = hadCooldown, at = tick() }
+end
+local function sortEnded(now)
+	for i = #ended, 1, -1 do
+		local e = ended[i]
+		local has, k = e.foe.has, knowing(e.foe.name)
+		if e.cast and (not e.had and has.FeintCD or has.Stun or has.Blocking) then e.cast.feinted = true end          -- really taken back or stopped: nothing comes any more
+		if not e.had and has.FeintCD then
+			k.feints += 1
+			chase.tricked(k, 1)
+			chase.posed(e.pose, "feint", e.foe.name)
+			if e.foe.dist < 16 then e.foe.fakedAt = now end
+			if (CFG.xDodge or CFG.xRead and e.did) and e.foe.dist < 16 then e.foe.baitAt = now stats.sawFeint = (stats.sawFeint or 0) + 1 log(short(e.foe.name) .. " feinted you: the next one is dodged") end
+			if e.did then k.fooledMe = now end
+			stats.feints += 1
+			if not e.did then stats.ignored += 1 end
+			log(string.format("FEINT %s by %s at %.3f  %s  (%d of %d attacks, %s, expected %.0f%%)", e.what, short(e.foe.name), e.after, if e.did then "too late to see: " .. e.did else "ignored", k.feints, k.attacks, k.scene or "?", chase.trick(k) * 100))
+			table.remove(ended, i)
+		elseif now - e.at > 0.12 then
+			chase.posed(e.pose, "stopped", e.foe.name)
+			log(string.format("%s %s ended at %.3f, not a feint: %s", short(e.foe.name), e.what, e.after, if has.Blocking then "went into a block" elseif has.Stun then "was stopped" else "broke off"))
+			table.remove(ended, i)
+		end
+	end
+end
+-- blocks are followed on their own, by the "Blocking" tag
+local blocking = {}
+local feintNow, learnStun, feintDown
+local function readBlocks(now)
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.dist < 32 then
+			local is = foe.has.Blocking ~= nil
+			if (is or foe.has.parryEvent) and not foe.guardUp then foe.guardAt = now end
+			foe.guardUp = is or foe.has.parryEvent ~= nil
+			-- how long a parry of yours keeps them from defending
+			local out = foe.has.Parried ~= nil or foe.has.Stun ~= nil
+			local back = is or foe.has.parryEvent ~= nil or foe.has.feintTrigger ~= nil or (marker ~= nil and foe.has[marker] ~= nil) or foe.has.MoveKey ~= nil
+			local since = now - (foe.parriedAt or -9)
+			if since < 0.05 then foe.wasBack = true elseif not back then foe.wasBack = false end
+			if foe.parriedAt and since > 0.3 and since < 1.6 and not foe.has.Hit and ((back and not foe.wasBack) or (foe.wasOut and not out)) then
+				learnStun(since)
+				foe.parriedAt = nil
+			end
+			if out and not foe.wasOut then foe.outAt = now foe.byHit = foe.has.Parried == nil
+			elseif foe.wasOut and not out and foe.byHit and foe.outAt and now - foe.outAt > 0.1 and now - foe.outAt < 1.2 then chase.hitOut += (now - foe.outAt - chase.hitOut) * 0.2 end
+			foe.wasOut = out
+			if is and not blocking[foe.name] then
+				knowing(foe.name).blocks += 1
+				stats.blocks += 1
+				log(string.format("BLOCK by %s", short(foe.name)))
+				if CFG.baitBlock and foe.dist < 14 and mySwing and mySwing.feintable and now - mySwing.trigger < math.max(CFG.baitUntil, kit.gap - 0.13) and not mySwing.cancelled and not mine.has.FeintCD and feintNow(now) then
+					stats.baited += 1
+					mySwing.feinted = true
+					mySwing.foe = mySwing.foe or foe
+					log("took your swing back, they raised a block")
+				end
+				if not blockMarker and marker and not foe.has.feintTrigger then
+					local found, count = nil, 0
+					for n in pairs(foe.has) do
+						if coded(n) and n ~= marker then found = n count += 1 end
+					end
+					if count == 1 then blockMarker = found log("block marker is " .. found) end
+				end
+			end
+			blocking[foe.name] = is
+		end
+	end
+end
+-- someone parried you: their answer comes next
+local riposte, wasParried = nil, false
+local function readRiposte(now)
+	local is = mine.has.Parried ~= nil
+	if is and not wasParried then
+		local best, close = nil, 20
+		for _, foe in ipairs(foes) do
+			if foe.react and foe.dist < close and (foe.has.DidParry or foe.has.parryEvent) then best = foe close = foe.dist end
+		end
+		if best then
+			riposte = { name = best.name, at = now }
+			stats.parried += 1
+			log(string.format("%s PARRIED YOU, expecting an answer  dist %.1f", short(best.name), close))
+		end
+	end
+	wasParried = is
+	if riposte and now - riposte.at > CFG.counterFor then riposte = nil end
+	if riposte then faced[riposte.name] = now end
+end
+
+-- from 2755 attacks of 52 people in your fights: 133 were feints. Situations count for everybody together and for each person
+chase.tricks = {}
+function chase.scene(k, now)
+	if now - (k.fooledMe or -9) < 2.5 then return "it worked before" end          -- your parry went up for nothing: many try it again
+	if now - (k.openedAt or -9) < 1.6 then return "you parried them" end
+	if now - (k.gotMe or -9) < 1.2 then return "they parried you" end
+	if k.lastAt and now - k.lastAt < 1.05 then return "in a row" end
+	return "opener"
+end
+function chase.trick(k)
+	local all = chase.tricks[k.scene or "opener"] or { 0, 0 }
+	local base = (all[1] + 0.05 * 20) / (all[2] + 20)
+	local person = (k.feints + base * 8) / (k.attacks + 8)
+	local own = k.tricks and k.tricks[k.scene or "opener"] or { 0, 0 }
+	return (own[1] + person * 4) / (own[2] + 4)
+end
+function chase.tricked(k, by)
+	local scene = k.scene or "opener"
+	k.tricks = k.tricks or {}
+	for _, t in ipairs({ k.tricks, chase.tricks }) do
+		local s = t[scene] or { 0, 0 }
+		t[scene] = if by == 1 then { s[1] + 1, s[2] } else { s[1] * 0.96, s[2] * 0.96 + 1 }
+	end
+end
+local function attackBegan(k, now)
+	k.scene = chase.scene(k, now)
+	chase.tricked(k, 0)
+	if k.lastAt and now - k.lastAt < 1.05 and now - k.lastAt > 0.3 then
+		k.rhythm = (k.rhythm or 0.66) + ((now - k.lastAt) - (k.rhythm or 0.66)) * 0.3
+		k.chain = (k.chain or 1) + 1
+	elseif not k.lastAt or now - k.lastAt >= 1.05 then k.chain = 1 end
+	k.lastAt = now
+end
+-- somebody close keeps attacking: their next one is about to start, so a swing of yours now would only be hit
+local pressedSince = nil
+local function underPressure(now)
+	if not CFG.pressure then return false end
+	local is, quick = false, false
+	for _, foe in ipairs(foes) do
+		local k = foe.react and foe.dist <= chase.wide(CFG.lunge) and learned[foe.name]
+		if CFG.fakeHold > 0 and foe.react and foe.dist <= chase.wide(CFG.lunge) and now - (foe.fakedAt or -9) < CFG.fakeHold and not foe.has.Stun and not foe.has.Parried and not foe.has.Hit and not foe.has.Blocking then is, quick = true, true end
+		-- a quick hitter leaves no time to take a swing back: yours waits while the next one is due
+		if k and k.quick and not foe.has.Stun and not foe.has.Parried and not foe.has.Hit and not foe.has.Blocking and now - (faced[foe.name] or -9) < 1.2 then
+			local due = (k.lastAt or -9) + (k.rhythm or 0.75)
+			if (k.lastAt and now - k.lastAt < 1.2 and now > due - kit.windup - 0.22 and now < due + 0.45) then is, quick = true, true end
+		end
+		if k and (k.chain or 0) >= 2 and now - k.lastAt < (k.rhythm or 0.66) + 0.12 and now - (faced[foe.name] or -9) < 1
+			and not foe.has.Stun and not foe.has.Parried and not foe.has.Hit and not foe.has.Blocking then is = true end
+	end
+	if not is then pressedSince = nil return false end
+	pressedSince = pressedSince or now
+	return now - pressedSince < (if quick then 2 else CFG.pressureFor)
+end
+
+-- WEAPONS WITH THEIR OWN RHYTHM. Axe and Flail (Stone Breathing), one fight of 79 swings (2026-12-23): the flag comes after 0.301 s, the hit 0.311 s later,
+-- parried from 13.8 studs away. A parry timed for a katana comes 0.2 s too early there and only blocks, which breaks your guard
+-- near = from the side as well, far = when they face you, more = studs on top for the skills of that weapon. The user met one that hit from farther than 16.5 (2026-12-24), far = 20 is chosen, not measured
+chase.ARMS = { ["Axe and Flail"] = { windup = 0.301, gap = 0.311, near = 14.5, far = 20, more = 5 } }
+-- LONG WEAPONS NOBODY LISTED: a swing that really hit you (or that you parried) from beyond the normal reach, twice, gives that weapon its own reach. Kept in a file
+chase.longArms = {}
+if isfile("ds_new_reach.txt") then
+	for line in string.gmatch(readfile("ds_new_reach.txt"), "[^\n]+") do
+		local w, far = string.match(line, "^(.+)\t([%d.]+)$")
+		if w then chase.longArms[w] = math.clamp(tonumber(far) or 0, 0, 24) end
+	end
+end
+function chase.wide(n) return n * CFG.rangeBy end
+function chase.armFar(foe, k)          -- how far the weapon of this one reaches, before the slider
+	local far = if k and k.arm then k.arm.far else CFG.lunge
+	return math.max(far, foe.weapon and chase.longArms[foe.weapon] or 0, k and k.longAs or 0)
+end
+function chase.longHit(foe, k, now)
+	local dist = foe.dist
+	if dist <= chase.armFar(foe, k) - 1.5 or dist > 26 then return end
+	local was = k.longHits
+	k.longHits = dist
+	if not was then return end          -- one alone may be a dash or lag
+	k.longHits, k.longAs = nil, math.min(math.min(was, dist) + 2, 24)
+	log(string.format("LONG REACH: %s hits from %.1f studs with %s, noticed from %.1f from now on", short(foe.name), dist, foe.weapon or "an unknown weapon", k.longAs))
+	if foe.weapon and k.longAs > (chase.longArms[foe.weapon] or 0) then
+		chase.longArms[foe.weapon] = k.longAs
+		local out = {}
+		for w, far in pairs(chase.longArms) do out[#out + 1] = string.format("%s\t%.1f", w, far) end
+		writefile("ds_new_reach.txt", table.concat(out, "\n"))
+	end
+end
+-- WHEN A SWING REALLY LANDS: some fight quicker than the marks say. One demon's punches landed 0.26 s after they began while the mark stood until 0.39 s
+-- (30 of 30 hits, 2026-12-24), so every F came 0.1 s too late. Your own Hit or DidParry is the truth: it is laid beside the one swing that was running
+function chase.landing(now)
+	local s, k, from, long, longBy
+	for _, foe in ipairs(foes) do
+		if foe.dist < 40 then
+			local c = casts[foe.name]
+			if c and now - c.start < 1.6 then return end          -- a skill may have done it
+			local x = swings[foe.name] or foe.lastSwing
+			if foe.react and x and foe.dist < 17 and now - x.start > 0.14 and now - x.start < 0.75 and not x.counted then
+				if s then return end          -- two at once: nobody knows whose hit it was
+				s, k, from = x, knowing(foe.name), foe
+			elseif foe.react and x and foe.root and mine.root and foe.dist < 26 and now - x.start > 0.14 and now - x.start < 0.75 and not x.counted then
+				local to = mine.root.Position - foe.root.Position          -- only when it was swung right at you
+				if to.Magnitude > 1 and foe.root.CFrame.LookVector:Dot(to.Unit) > 0.8 then long, longBy = x, if longBy then false else foe end
+			end
+		end
+	end
+	if not s and longBy then s, k, from = long, knowing(longBy.name), longBy end
+	if not s then return end
+	s.counted = true
+	chase.longHit(from, k, now)
+	local took = now - s.start
+	k.lands = k.lands or {}
+	table.insert(k.lands, 1, took)
+	k.lands[6] = nil
+	local t = table.clone(k.lands)
+	table.sort(t)
+	local mid, usual = t[math.floor((#t + 1) / 2)], if k.arm then CFG.windup + CFG.gap else k.windup + k.gap
+	-- somebody who swings like the others needs two hits that agree, a demon only one
+	local sure = #t > 1 and t[2] - t[1] < 0.07 or #t == 1 and from.demon
+	if mid < usual - 0.05 and (sure or k.quick) then
+		if not k.quick then log(string.format("QUICK HITS: a swing of %s lands %.3f after it began, not %.3f. F comes earlier from now on", short(from.name), mid, usual)) end
+		k.quick = math.max(mid, 0.18)
+		if k.slow then k.arm, k.slow, k.windup, k.gap = nil, nil, common.windup, common.gap end          -- so it was no flail after all
+	elseif k.quick and #t >= 3 and mid > usual - 0.03 then k.quick = nil end
+end
+function chase.arm(k, foe)
+	-- the weapon's folder appears when it is drawn: read at that moment. Asked only every 10 s before, so a flail drawn right before the fight went unnoticed (2026-12-24)
+	local held = foe.has.WeaponData
+	if held and held ~= foe.heldWas and tick() >= (foe.heldAt or 0) then
+		local kind = held:FindFirstChild("Type")
+		foe.heldAt = tick() + 0.3
+		if kind then foe.heldWas, foe.weapon = held, tostring(kind.Value) end
+	elseif not held then foe.heldWas = nil end
+	local w = foe.weapon
+	if w and string.find(w, "Flail", 1, true) then w = "Axe and Flail" end          -- skins and the older edition carry longer names
+	if not CFG.xFlail then if k.arm then k.windup, k.gap = common.windup, common.gap end k.arm, k.weapon = nil, nil return nil end
+	if w == nil and k.slow then return k.arm end
+	if w == nil or k.weapon == w then return k.arm end
+	local before = k.arm
+	k.weapon, k.arm = w, chase.ARMS[w]
+	if k.arm then
+		k.windup, k.gap = k.arm.windup, k.arm.gap
+		log(string.format("%s fights with %s: hits after %.2f s, from up to %.0f studs", short(foe.name), w, k.windup + k.gap, k.arm.far))
+	elseif before then k.windup, k.gap = common.windup, common.gap end
+	return k.arm
+end
+function chase.baited(foe, now) return foe.baitAt ~= nil and now - foe.baitAt < CFG.dodgeFor end
+-- where he will be when it lands. His arms reach far and he lunges, so facing doesn't matter
+function chase.handFar(foe, root, left)
+	local delta = root.Position - foe.root.Position
+	local move = root.AssemblyLinearVelocity - foe.root.AssemblyLinearVelocity
+	local flat = Vector3.new(delta.X, 0, delta.Z)
+	local aim = if flat.Magnitude > 0.5 then foe.root.CFrame.LookVector:Dot(flat.Unit) else 1
+	local dist = delta.Magnitude
+	if move.Magnitude < 90 then dist = math.min(dist, (delta + move * math.clamp(left, 0, 0.3)).Magnitude) end
+	return dist, aim
+end
+-- what really happened to you, with the time since his attack began: these lines are the next measurements
+function chase.handResult(foe, now)
+	local was = foe.handWas or {}
+	local s, c = foe.handNow, casts[foe.name]
+	local start, what = s and s.start, "swing"
+	if c and (not start or c.start > start) then start, what = c.start, c.name end
+	local is = { ["he was Parried"] = foe.has.Parried ~= nil }
+	for _, n in ipairs({ "Hit", "DidParry", "DidDodge", "GuardbrokenState", "BlockHit" }) do is["you got " .. n] = mine.has[n] ~= nil end
+	for n, v in pairs(is) do
+		if v and not was[n] and start and now - start < 2.4 then log(string.format("HAND %s: %s at %.3f  dist %.1f  dash %.2f before, parry up %s", what, n, now - start, foe.dist, math.min(now - lastDash, 99), if up then string.format("%.3f", now - up) else "no")) end
+	end
+	foe.handWas = is
+end
+function chase.handLetGo()
+	if chase.HAND.letgo and on and armed and isrbxactive() and ismouse1pressed() then mouse1release() end
+end
+function chase.handSwing(foe, root, now, list)
+	local H, has, s = chase.HAND, foe.has, foe.handNow
+	local trigger = has.feintTrigger ~= nil
+	if trigger and not marker then learnMarker(has) end
+	local marked = marker ~= nil and has[marker] ~= nil
+	if not marker and not has.Blocking then for n in pairs(has) do if coded(n) and n ~= blockMarker then marked = true end end end
+	local swinging = trigger or marked
+	if swinging and (not s or s.off and now - s.off > 0.3) then
+		local start = if trigger then now - H.windup else now
+		s = { start = start, notes = { { start = start }, {} } }          -- the second hit has no start of its own: what a parry of yours ends must not drop it
+		foe.handNow = s
+		stats.swings += 1
+	end
+	if s and trigger and not s.trigger then
+		s.trigger = now
+		if now - s.start < 0.28 then s.start = now - H.windup end          -- the marker was seen late
+	end
+	if s and not swinging and not s.off then
+		s.off = now
+		if now - s.start < 0.5 then log(string.format("HAND swing broke off at %.3f", now - s.start)) foe.handNow, s = nil, nil
+		else log(string.format("HAND swing: trigger at %.3f, over at %.3f, the hits come at %.2f and %.2f  dist %.1f", (s.trigger or s.start) - s.start, now - s.start, H.hits[1], H.hits[2], foe.dist)) end
+	end
+	swings[foe.name] = nil
+	if s then
+		for i, after in ipairs(H.hits) do
+			local hit, note = s.start + after, s.notes[i]
+			local left = hit - now
+			if left > -0.06 then
+				if not swings[foe.name] then s.hit = hit swings[foe.name] = s end
+				local dist, aim = chase.handFar(foe, root, left)
+				if dist < 60 then chase.handAt = now end
+				if dist <= H.reach[i] then          -- F for the first hit, Q for the second: F is still on its wait then (0.84 s), and a dash (1.6 s) is back for every swing (one in 2.5 s)
+					note.near = true
+					chase.handLetGo()
+					list[#list + 1] = { hit = hit, foe = foe, parryable = true, what = if i == 1 then "swing" else "second hit", note = note, dist = dist, aim = aim, inside = H.inside, lead = H.dash, dash = i == 2 or nil }
+				end
+			elseif not note.told then
+				note.told = true
+				log(string.format("HAND hit %d: %s", i, note.did or (if note.near then "NOTHING DONE: " .. (note.why or "never acted on") else "out of reach")))
+			end
+		end
+	end
+	chase.handResult(foe, now)
+end
+function chase.handBreak(c, root, now, list)
+	local H = chase.HAND
+	local hit = c.start + H.brk
+	local left = hit - now
+	if left <= -0.06 or c.hitMe or c.stopped or c.gone then return end
+	local dist, aim = chase.handFar(c.foe, root, left)
+	if dist > 45 and aim < 0.8 then return end          -- far away and turned to somebody else
+	c.near = true
+	chase.handLetGo()
+	-- no dash free in time: F. The guard breaks, but that costs no health
+	if not c.fall and left < upDelay + H.inside + 0.03 and not dodgeCovers(hit) then
+		local m = mine.has
+		if not CFG.dash or now < noDashUntil or now - lastDash < CFG.dashCooldown or m.isDashing or m.Blocking or m.Stun or m.PauseCharacter or m.NoDash or m.Disabled or parrying(now) or left < 0.15 then
+			c.fall = true
+			log(string.format("HAND Guardbreak: no dash free %.3f before, F instead (the guard breaks, no damage)", left))
+		end
+	end
+	list[#list + 1] = { hit = hit, foe = c.foe, parryable = c.fall == true or not CFG.dash, what = c.name, note = c, dist = dist, aim = aim, inside = H.inside, lead = H.dash }
+end
+local function readSwings(root, now, list)
+	local seen = {}
+	for _, foe in ipairs(foes) do
+		if CFG.xHand and foe.hand then
+			if foe.react and foe.seen == now then seen[foe.name] = true chase.handSwing(foe, root, now, list) end
+		elseif foe.react and foe.dist < math.max(32, chase.wide(32)) then
+			local name, has = foe.name, foe.has
+			seen[name] = true
+			local trigger = has.feintTrigger ~= nil
+			if trigger and not marker then learnMarker(has) end
+			local marked = marker ~= nil and has[marker] ~= nil
+			local know = knowing(name)
+			local arm = chase.arm(know, foe)
+			local s = swings[name]
+			if s and ((s.trigger and not trigger) or not (trigger or marked)) then
+				local life = now - (s.trigger or s.start)
+				foe.lastSwing = s
+				if if know.quick then now - s.start < know.quick - 0.04 else not s.trigger or life < know.gap - 0.07 then
+					endedEarly(foe, "swing", now - s.start, s.did, s.had, nil, s.pose)
+				else
+					chase.posed(s.pose, "landed", name)
+					if not know.quick and life < (if arm then 0.45 else 0.4) then know.gap += (life - know.gap) * (if arm then 0.12 else 0.3) if not arm then common.gap += (life - common.gap) * 0.05 end end
+					if s.near then log(string.format("%s swing landed at %.3f  %s", short(name), now - s.start, s.did or "NOTHING DONE: " .. (s.why or "never acted on") .. string.format("  last near at %.2f, dist %.1f aim %.2f", (s.nearAt or s.start) - s.start, foe.dist, s.aim or 9))) end
+				end
+				swings[name], s = nil, nil
+				-- the marker of the same swing can outlive the trigger by a frame
+				if marked and not trigger then know.wait = now + 0.05 end
+			end
+			if not s and (trigger or (marked and now >= (know.wait or 0))) then
+				s = { start = now, hit = now + (know.quick or know.windup + know.gap), foe = foe, had = has.FeintCD ~= nil }
+				swings[name] = s
+				stats.swings += 1
+				know.attacks += 1
+				attackBegan(know, now)
+			end
+			if s and trigger and not s.trigger then
+				local wound = now - s.start
+				-- nobody says what weapon it is, but the swing is as slow as the flail's: its rhythm counts from this very swing on
+				local slow = CFG.xFlail and not arm and not foe.demon and not know.quick and wound > 0.27 and wound < 0.34
+				know.slowRow = if slow then (know.slowRow or 0) + 1 else 0
+				if slow and (foe.weapon == nil or know.slowRow >= 2) then          -- a weapon with a name nobody knows has to do it twice
+					arm = chase.ARMS["Axe and Flail"]
+					know.arm, know.slow, know.windup, know.gap = arm, true, arm.windup, arm.gap
+					log(string.format("%s swings as slowly as an Axe and Flail (%.3f): its rhythm is used", short(name), wound))
+				end
+				if wound > 0.03 and not know.quick then know.windup += (math.clamp(wound, 0.08, 0.4) - know.windup) * (if arm then 0.12 else 0.3) if not arm then common.windup += (math.clamp(wound, 0.08, 0.4) - common.windup) * 0.05 end end
+				s.trigger = now
+				if not know.quick then s.hit = now + know.gap end
+			end
+			if s then
+				chase.pose(s, foe, now)
+				local real, dist, aim = inRange(foe, root, s.hit - now, if arm then arm.near else CFG.reach, chase.armFar(foe, know))
+				s.aim = aim
+				if real and s.hit - now > -0.06 then
+					s.near = true
+					s.nearAt = now
+					list[#list + 1] = { hit = s.hit, foe = foe, parryable = true, what = "swing", note = s, dist = dist, aim = aim, arm = arm, dash = (CFG.xDodge or CFG.xRead) and chase.baited(foe, now) or nil }
+				end
+			end
+		end
+	end
+	for name in pairs(swings) do if not seen[name] then swings[name] = nil end end
+	chase.keepPoses(now)
+end
+
+function chase.fromFar(c) local f = chase.FAR[c.name] return f ~= nil and c.away ~= nil and c.away > f.from end
+local function readSkills(root, now, list)
+	local people = { { name = lp.Name, has = mine.has, root = root } }
+	for _, foe in ipairs(foes) do if foe.seen == now then people[#people + 1] = foe end end
+	for _, foe in ipairs(foes) do
+		-- the others are only watched as victims: that still teaches when a slayer skill lands
+		local key = foe.react and foe.has.MoveKey
+		local text = key and key.Value
+		local c = casts[foe.name]
+		if foe.react and foe.seen == now and not key then foe.idleAt = now end         -- seen without a skill: the next one is seen from its start
+		if text and text ~= "" and (not c or c.key ~= text or (c.gone and now - c.gone > 0.1)) then
+			local name = string.match(text, "^(.-)%x%x%x%x%x%x%x%x%-%x%x%x%x%-") or text
+			c = { key = text, name = name, start = now, fresh = foe.idleAt ~= nil and now - foe.idleAt < 0.12, foe = foe, from = foe.root.Position, away = (foe.root.Position - root.Position).Magnitude, hits = {}, had = foe.has.FeintCD ~= nil, tagged = foe.has.Parried ~= nil }
+			casts[foe.name] = c
+			stats.skills += 1
+			knowing(foe.name).attacks += 1
+			attackBegan(knowing(foe.name), now)
+			local m = moveInfo(name)
+			log(string.format("SKILL %s by %s  dist %.1f  %s", name, short(foe.name), (foe.root.Position - root.Position).Magnitude, if hitTime(m) then string.format("hits at %.2f, %s", hitTime(m), if parryable(m) then "parry" else "dodge") else "NEW"))
+		elseif c and not text and not c.gone then
+			c.gone = now
+			local usual = hitTime(moveInfo(c.name))
+			if not c.landed and not c.stopped and now - c.start < (usual or CFG.skillGuess) - 0.05 then
+				-- a skill nobody has seen landing yet: thrown things let go of the name before they arrive. It only counts as taken back when the game says so
+				local k = chase.skillInfo(c.name)
+				c.loose = CFG.xDemon and usual == nil and not (k and k.calm) and not foe.has.Stun and not foe.has.Blocking and (c.had or not foe.has.FeintCD) or nil
+				c.feinted = not c.loose
+				endedEarly(foe, c.name, now - c.start, c.did, c.had, c.loose and c or nil)
+			end
+		end
+	end
+	for _, who in ipairs(people) do
+		if who.has.parryEvent then parryUp[who.name] = parryUp[who.name] or now else parryUp[who.name] = nil end
+	end
+	for caster, c in pairs(casts) do
+		if now - c.start > 5 or (c.gone and now - c.gone > 1.5) then
+			if c.near and not c.hitMe then log(string.format("  %s never reached you  %s", c.name, c.did or "nothing done")) end
+			casts[caster] = nil
+		else
+			local m = moveInfo(c.name)
+			for _, who in ipairs(people) do
+				if who.name ~= caster and not c.hits[who.name] then
+					local mark = who.has["MoveDamageKey" .. c.key]
+					if mark then
+						c.hits[who.name] = true
+						local when, raised = now - c.start, parryUp[who.name]
+						local damage = tonumber(mark.Value) or 0
+						if not c.landed then c.landed = when learnHit(c, when, (who.root.Position - c.from).Magnitude) end
+						local own = who.name == lp.Name
+						if damage <= 0 and (raised or who.has.DidParry) and not (CFG.xHand and c.foe.hand and c.name == "Monster Guardbreak") then m.parried += 1 movesChanged = true
+						elseif damage > 0 and raised and now - raised > 0.06 and now - raised < 0.28 then m.through += 1 movesChanged = true end
+						if own then c.hitMe, c.markedAt = true, now end
+						log(string.format("  %s hit %s at %.3f  damage %.1f  parry up %s%s", c.name, if own then "YOU" else short(who.name), when, damage, if raised then string.format("%.3f", now - raised) else "no", if own then "  " .. (c.did or "NOTHING DONE: " .. (c.why or "never acted on")) else ""))
+					end
+				end
+			end
+			-- a parry that stops the skill tags the caster; a tag from before this skill says nothing about it
+			local tag = c.foe.has.Parried ~= nil
+			if not tag then c.tagged = false end
+			if tag and not c.tagged and not c.stopped and now - c.start < (hitTime(m) or CFG.skillLate) + 0.25 then
+				c.stopped = true
+				if now - c.start > 0.05 and not c.landed then m.parried += 1 movesChanged = true end
+				if c.near then log(string.format("  %s was PARRIED at %.3f", c.name, now - c.start)) end
+			end
+			if CFG.xHand and c.foe.hand and c.name == "Monster Guardbreak" then chase.handBreak(c, root, now, list)
+			elseif not c.stopped and not c.hitMe and not c.feinted and not chase.fromFar(c) and not (c.gone and m.late == 0 and not c.loose) then
+				local known = hitTime(m)
+				local hit = c.start + (known or CFG.skillGuess)
+				local second = #m.times == 0 and hit < c.start + CFG.skillLate and now > hit + 0.05
+				if second then hit = c.start + CFG.skillLate end
+				if hit - now > -0.06 then
+					local k = chase.skillInfo(c.name)
+					local reach = if CFG.xDemon then math.clamp(math.max(m.reach, if #m.times > 0 then 0 elseif k and k.far then k.far - 4 elseif c.foe.demon then CFG.skillFar - 4 else 0) + 4, CFG.skillReach, math.max(CFG.skillFar, k and k.far or 0)) else math.clamp(m.reach + 4, CFG.skillReach, CFG.skillFar)
+					local long = learned[c.foe.name]
+					if long and long.arm and long.arm.more then reach = math.max(reach, math.min(math.max(m.reach + 4, CFG.skillFar), 20) + long.arm.more)
+					elseif c.foe.weapon and chase.longArms[c.foe.weapon] then reach = math.max(reach, chase.longArms[c.foe.weapon] + 2) end
+					local real, dist, aim = inRange(c.foe, root, hit - now, math.min(reach, 12), reach)
+					if k and k.calm and #m.times == 0 then real = false end
+					if real and (dist <= 12 or aim >= 0.75) then              -- from farther away only when it is aimed at you
+						c.near = true
+						local must = k and k.must and CFG.xDemon or nil
+						list[#list + 1] = { hit = hit, foe = c.foe, must = must, lead = must and chase.MUST.lead, parryable = parryable(m) and not (must and chase.canDash(hit, now)), what = c.name, note = c, dist = dist, aim = aim, dash = (CFG.xDodge or CFG.xRead) and chase.baited(c.foe, now) or k and k.dodge and m.parried < 2 and (not CFG.xDemon or known ~= nil or second) }
+					end
+				end
+			end
+			local k = chase.skillInfo(c.name)
+			-- the later hits of a skill, also when the first one was parried or went into you
+			if CFG.xDemon and not c.feinted and not (k and k.many) and not m.many and not (c.gone and now - c.gone > 0.15) then
+				local known = hitTime(m)
+				if known and (c.hitMe or c.stopped or c.landed or chase.fromFar(c) or now - c.start > known + 0.06) and now - c.start > known - 0.05 then
+					local again = chase.later(c.name, m, known, now - c.start, chase.fromFar(c))
+					if again then
+						if c.second ~= again then c.second = again c.did = nil end
+						local hit = c.start + again
+						local real, dist, aim = inRange(c.foe, root, hit - now, 14, 20)
+						if real then list[#list + 1] = { hit = hit, foe = c.foe, parryable = parryable(m), what = c.name .. " again", note = c, dist = dist, aim = aim } end
+					end
+				end
+			end
+			-- these go on after the first hit: be ready again and again for as long as it runs. So does a skill nobody has seen landing yet, until it is over
+			local blind = CFG.xDemon and #m.times == 0 and not (k and k.calm) and c.near and not c.stopped and not c.feinted and now - c.start > CFG.skillLate + 0.06 and now - c.start < 1.8
+			if (blind or ((k and k.many or CFG.xDemon and m.many) and (c.landed or c.stopped or c.hitMe))) and not c.gone and now - c.start < 4.5 and c.foe.seen == now and c.foe.dist < chase.wide(14) then
+				if not c.again or now > c.again + 0.05 then c.again = now + 0.4 c.did = nil end
+				list[#list + 1] = { hit = c.again, foe = c.foe, parryable = parryable(m), what = c.name .. " again", note = c, dist = c.foe.dist, aim = 1 }
+			end
+		end
+	end
+end
+
+-- something hit you (or was parried) and the game left no mark of the skill: Shadow Guns and other thrown things. One skill running and nobody swinging = it was that one
+function chase.unmarked(now)
+	local e = chase.felt
+	if not e or now - e.at < 0.09 then return end          -- the mark may come a moment later
+	chase.felt = nil
+	if not CFG.xDemon then return end
+	for _, s in pairs(swings) do if s.hit and math.abs(s.hit - e.at) < 0.16 then return end end
+	local c
+	for _, x in pairs(casts) do
+		local k = chase.skillInfo(x.name)
+		local gone = e.at - x.start
+		if x.markedAt and math.abs(x.markedAt - e.at) < 0.12 then return end
+		if gone > 0.12 and gone < 4.5 and not (k and k.calm) and not (x.gone and e.at - x.gone > 0.4) and x.foe.dist < (k and k.far or 20) then
+			if c then return end
+			c = x
+		end
+	end
+	if not c then return end
+	local m, when = moveInfo(c.name), e.at - c.start
+	local known = #m.times > 0 and hitTime(m) or nil
+	if not known or when < known - 0.2 then
+		c.landed = when
+		learnHit(c, when, c.foe.dist)
+	elseif when > known + 0.25 then
+		m.more = m.more or {}
+		m.more[#m.more + 1] = when
+		if #m.more > 12 then table.remove(m.more, 1) end
+		movesChanged = true
+	elseif not c.landed then c.landed = when end
+	if e.parried then m.parried += 1 movesChanged = true elseif e.raised then m.through += 1 movesChanged = true end
+	c.mine = (c.mine or 0) + 1
+	if c.mine >= 3 and not m.many then m.many = true movesChanged = true end
+	log(string.format("LEARNED %s %s: %s after %.3f, no mark on you  (%d in this one)", c.name, if known then "again" else "for the first time", if e.parried then "parried" else "hit you", when, c.mine))
+end
+
+-- LEARNING BY WATCHING: the game keeps the timing of its 234 skills on the server. So it is taken from every skill that lands on anyone near you:
+-- from people you have switched off, and from your own. This only learns, it never presses anything
+chase.studied, chase.idle = {}, {}
+function chase.study(root, now)
+	mine.name = lp.Name
+	local function watch(who, spot)
+		local key = who.has.MoveKey
+		local text = key and key.Value
+		local c = chase.studied[who.name]
+		if not text or text == "" then chase.idle[who.name] = now
+		elseif not c or c.key ~= text then
+			local idle = chase.idle[who.name]
+			chase.studied[who.name] = { key = text, name = string.match(text, "^(.-)%x%x%x%x%x%x%x%x%-%x%x%x%x%-") or text, start = now, from = spot, fresh = idle ~= nil and now - idle < 0.12 }
+		end
+	end
+	watch(mine, root.Position)
+	for _, foe in ipairs(foes) do if foe.seen == now and not foe.react then watch(foe, foe.root.Position) end end
+	for caster, c in pairs(chase.studied) do
+		if now - c.start > 4 then if not c.old then c.old = true end
+		elseif not c.done then
+			local function victim(who, spot)
+				if c.done or who.name == caster then return end
+				local mark = who.has["MoveDamageKey" .. c.key]
+				if not mark then return end
+				c.done = true
+				local m, when = moveInfo(c.name), now - c.start
+				local new = #m.times == 0
+				learnHit(c, when, (spot - c.from).Magnitude)
+				if (tonumber(mark.Value) or 0) <= 0 and (who.has.parryEvent or who.has.DidParry) then m.parried += 1 movesChanged = true end
+				if new and #m.times > 0 then log(string.format("LEARNED %s by watching: lands after %.3f", c.name, when)) end
+			end
+			victim(mine, root.Position)
+			for _, foe in ipairs(foes) do if foe.seen == now then victim(foe, foe.root.Position) end end
+		end
+	end
+end
+
+-- ACTING ------------------------------------------------------------------------------------------------------------------
+function feintNow(now)
+	if feintUntil or chase.using or not on or not armed or not isrbxactive() then return false end
+	mySwing.cancelled, mySwing.cancelAt, feintDown = true, now, now
+	feintUntil = now + (if mySwing.feintable then 0.06 else math.max(kit.windup + 0.075, 0.26))        -- held until this weapon's swing can be taken back
+	mouse2press()
+	return true
+end
+-- Your own swing makes the game refuse F and Q. Cancel it when that still helps: too late, it would only cost you the next cancel as well.
+-- Held down, the right button is applied by the game as soon as the swing can be cancelled
+local function freeHands(now, x, lead, lock)
+	if not CFG.feint or not mySwing or mySwing.cancelled or mine.has.FeintCD or not (mySwing.feintable or not mySwing.trigger) then return end
+	if mySwing.start + kit.busyFor + lead <= x.hit - 0.02 then return end           -- done in time anyway
+	-- against a slow weapon yours lands first and stops theirs (3 of 3 in your fight): go through with it when it really reaches them
+	if CFG.cutIn and x.arm and x.foe.dist <= CFG.cutReach and mySwing.start + kit.windup + kit.gap < x.hit - 0.06 and mine.root then
+		local to = x.foe.root.Position - mine.root.Position
+		if to.Magnitude < 2 or mine.root.CFrame.LookVector:Dot(to.Unit) > 0.7 then x.note.why = "your swing lands first" return end
+	end
+	local free = (if mySwing.feintable then now else mySwing.start + kit.windup) + cancelTook + lock
+	-- slower weapons: trying late still pays off, because without it the long swing leaves you open for the attack after this one as well
+	if free + lead > x.hit + (if kit.busyFor > CFG.busyFor + 0.1 then CFG.lateCancel else 0.03) then x.note.why = "too late to cancel, finishing your swing" return end
+	if feintNow(now) then stats.tookBack = (stats.tookBack or 0) + 1 log("cancelling your swing to defend") end
+end
+
+local function target(root)
+	local best, bestDist = nil, if kit.name == "Fist" then 11 else 14
+	local ahead = root.CFrame.LookVector
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.seen and foe.dist < 16 then
+			local to = foe.root.Position - root.Position
+			local dist = to.Magnitude
+			if dist < bestDist and (dist < 4 or ahead:Dot(to.Unit) > 0.3) then best, bestDist = foe, dist end
+		end
+	end
+	return best, bestDist
+end
+-- Holding left click makes the game swing again and again. Let go while an attack is coming, go on right after it
+local myClickAt, yourClickAt, leftWas = -9, -9, false       -- to tell your clicks from the script's
+local clickUntil, followUp = nil, nil
+-- Held: up and down again at once. Not held: only a short click, for a click you just made yourself
+function chase.press(now)
+	local a = tick()
+	chase.quiet = false
+	myClickAt = a
+	if ismouse1pressed() then
+		mouse1release()
+		local still = ismouse1pressed()          -- true = your real finger can be read even while the script lets go
+		mouse1press()
+		if (chase.fingerLogs or 0) < 3 then chase.fingerLogs = (chase.fingerLogs or 0) + 1 log("finger readable during a tap: " .. tostring(still)) end
+		local took = tick() - a
+		stats.kept, stats.tapTook = (stats.kept or 0) + 1, math.max(stats.tapTook or 0, took)
+	elseif CFG.xOnlyM1 then stats.noFinger = (stats.noFinger or 0) + 1          -- not held: never a hit of its own
+	else
+		mouse1press()
+		clickUntil = now + 0.05
+	end
+end
+local strike, struckAt, stunnedFor = nil, -9, CFG.stunnedFor
+local dashAt, freeSince, keptAt, kept, stoppedAt = nil, nil, -9, 0, -9
+-- the list of people is in no order: this is really the closest one
+function chase.counts(foe) return foe.react or not CFG.xList and not (CFG.xCalm and foe.calm) end
+-- players before NPCs: how much further away an NPC counts while a player you react to is near
+function chase.second(foe)
+	if not CFG.xList or not foe.npc then return 0 end
+	for _, other in ipairs(foes) do if other.react and not other.npc and other.dist < 22 then return 12 end end
+	return 0
+end
+function chase.nearest()
+	local best, now = math.huge, tick()
+	for _, foe in ipairs(foes) do if chase.counts(foe, now) then best = math.min(best, foe.dist) end end
+	return best
+end
+-- why the game would not take a click right now
+local function cantSwing(now)
+	local has = mine.has
+	if chase.using then return "your skill" end
+	if has.isDashing then dashAt = dashAt or now else dashAt = nil end
+	if dodging(now) or (dashAt and now - dashAt < 0.4) then return "dodging" end
+	if has.PauseCharacter then return "held by the game" end
+	-- the game's own list (IsNotStunned, read 2026-12-23): Stun, Blocking, Disabled, and none of them counts while you carry "NoStun"
+	if has.NoStun then return nil end
+	return if has.Stun or has.Hit or has.Parried then "stunned" elseif has.Disabled then "held by the game" elseif has.Blocking and not has.DidParry then "block still up" else nil
+end
+-- an attack or your own skill is coming: the game must not swing on. A tap in the middle of a swing or stun is swallowed and the game forgets
+-- that you hold M1, while the button stays down under your finger. Also right at the end of a swing: with Hold M1 on the next one
+-- would start anyway (23 of 32 hits during your own swing: their attack had begun 0.08 to 0.3 s before that swing did)
+function chase.hush(now, cant)
+	if chase.gameHolds == false or chase.quiet or clickUntil or not ismouse1pressed() then return end
+	if cant or (mySwing and now < mySwing.start + kit.busyFor + 0.05) then
+		chase.press(now)
+		chase.quiet, chase.quietAt = true, now
+		stats.hushed = (stats.hushed or 0) + 1
+	end
+end
+-- called first in every step: you let go = nothing of a held click lives on. A quick click still gets its one hit
+function chase.finger(now)
+	local down = ismouse1pressed()
+	if not down and now - myClickAt < 0.03 then return end          -- a tap is on its way
+	if chase.wasDown and not down and not clickUntil then
+		if (strike and strike.held) or (followUp and followUp.held) then stats.letGo = (stats.letGo or 0) + 1 log("you let go of M1: planned hits dropped") end
+		if followUp and followUp.held then followUp = nil end
+		if strike and strike.held then if CFG.xOnlyM1 then strike = nil else strike.held, strike.want = false, now - yourClickAt < 0.4 end end
+	end
+	chase.wasDown = down
+	-- does the game really forget the held click? A swing nobody tapped for says no
+	if chase.quiet and mySwing and mySwing.start > chase.quietAt + 0.05 then
+		chase.quiet = false
+		stats.swungOn = (stats.swungOn or 0) + 1
+		log(string.format("the game swung on %.2f after the quiet tap  (%d of %d)", mySwing.start - chase.quietAt, stats.swungOn, stats.hushed or 0))
+	end
+	if not down then chase.quiet = false end
+end
+-- you hold M1, you are free, somebody is in reach, and still no swing: the game forgot the click, so tap it again
+-- the only one in reach has just raised a guard: a swing now would hit it, one a moment later doesn't
+function chase.shut(now)
+	if not CFG.waitShut then return false end
+	local lands, shut = now + kit.windup + kit.gap, false
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.dist <= kit.reach + 2 then
+			if CFG.xAround and foe.has.Blocking and not foe.has.GuardbrokenState and foe.guardAt and lands >= foe.guardAt + CFG.strikeAfter and now - foe.guardAt > 0.95 and now - foe.guardAt < CFG.guardMost then shut = true
+			elseif foe.guardAt and lands < foe.guardAt + CFG.strikeAfter then shut = true else return false end
+		end
+	end
+	return shut
+end
+-- how fast somebody moves away from you (studs/s, negative = towards you), the way to them, and how far
+function chase.leaving(foe)
+	local root = mine.root
+	if not root or not foe.root then return 0, nil, foe.dist end
+	local to = foe.root.Position - root.Position
+	local flat = Vector3.new(to.X, 0, to.Z)
+	if flat.Magnitude < 0.3 then return 0, nil, flat.Magnitude end
+	local way, v = flat.Unit, foe.root.AssemblyLinearVelocity
+	local away = v.X * way.X + v.Z * way.Z
+	if away > 6 and v.X * v.X + v.Z * v.Z > 196 then foe.ranAt = tick() end
+	return away, way, flat.Magnitude
+end
+-- would a swing that starts now still find somebody in reach when it lands? One that can't only slows you down (to 65 %) and lets them get away
+function chase.reaches(now)
+	local lands, close = kit.windup + kit.gap, math.huge
+	for _, foe in ipairs(foes) do
+		if foe.root and foe.dist < 30 and chase.counts(foe, now) then
+			local away, way = chase.leaving(foe)
+			if foe.dist < 4.5 and away < 30 then chase.missedAt = nil return true end
+			local fast = if CFG.speed and _G.dsPace and _G.dsPace.own then math.clamp(away + 8, 14, CFG.huntSwing) else 11
+			if not CFG.chase and way then local v = mine.root.AssemblyLinearVelocity fast = math.min(math.max(v.X * way.X + v.Z * way.Z, 0), fast) end
+			if foe.dist < 12 and foe.dist - (math.min(fast, 20) - away) * lands <= CFG.huntReach then chase.missedAt = nil return true end
+			close = math.min(close, foe.dist)
+		end
+	end
+	-- never waits forever for somebody who is right there
+	if close > kit.reach + 1 then chase.missedAt = nil return false end
+	chase.missedAt = chase.missedAt or now
+	return now - chase.missedAt > 1.2
+end
+function chase.bare(now)
+	if not CFG.bare then return false end
+	if mine.has.FeintCD then chase.cdAt = chase.cdAt or now else chase.cdAt = nil return false end
+	if now - chase.cdAt > CFG.bareTill then return false end          -- the cancel is back before an attack that starts now would need it
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.root and foe.dist <= CFG.bareNear then
+			local has, k = foe.has, learned[foe.name]
+			local since = k and k.lastAt and now - k.lastAt or 9
+			local open = has.Hit or has.Stun or has.Parried or has.GuardbrokenState or (foe.parriedAt and now - foe.parriedAt < stunnedFor - 0.35) or (since > 0.3 and since < 0.5)
+			local to = mine.root.Position - foe.root.Position
+			if not open and (to.Magnitude < 3 or foe.root.CFrame.LookVector:Dot(to.Unit) > -0.2) then return true end
+		end
+	end
+	return false
+end
+-- how long this click should still wait, nil = go. Someone stunned, guarding or in the middle of their own miss can't punish a swing
+function chase.breathe(now)
+	if chase.sweepTill and now < chase.sweepTill then return true end
+	if not CFG.flow then return false end
+	local open = false
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.dist <= CFG.flowNear and chase.leaving(foe) < 10 and not (foe.has.Stun or foe.has.Hit or foe.has.Parried or foe.has.Blocking) then open = true break end
+	end
+	if not open then return false end
+	local free = now - (freeSince or now)
+	return free < CFG.flowGap or (mine.has.FeintCD ~= nil and free < CFG.flowExit)
+end
+local function holdFire(now, danger)
+	if clickUntil then if danger then clickUntil = nil mouse1release() end return end
+	local cant = cantSwing(now)
+	if cant then stoppedAt = now end
+	if danger then chase.hush(now, cant) end
+	if mySwing or danger or cant or not ismouse1pressed() then
+		if mySwing and freeSince and kept > 0 then log(string.format("held click: swing %.2f after you were free, tapped %d time(s)", now - freeSince, kept)) end
+		freeSince, kept = nil, 0
+		return
+	end
+	freeSince = freeSince or now
+	if CFG.keepHold and not followUp and not _G.dsMuted and not chase.breathe(now) and now - freeSince > (if chase.gameHolds == false or chase.quiet or freeSince - stoppedAt < 0.1 then 0.01 else 0.13) and now - keptAt > CFG.keepEvery and chase.nearest() <= (if chase.gameHolds == false then 30 else kit.reach + 3) and chase.reaches(now) and not chase.shut(now) then
+		keptAt = now
+		kept += 1
+		chase.press(now)
+	end
+end
+
+-- HITTING BACK: an opponent you just parried can't defend for a moment
+function learnStun(took)
+	if took > 0.2 then stunnedFor += (math.clamp(took, 0.3, 1.4) - stunnedFor) * 0.25 log(string.format("they could defend again %.2f after your parry, usual %.2f", took, stunnedFor)) end
+end
+local function startStrike(now)
+	if not CFG.hitBack or not on or not armed then return end
+	local best, close = nil, kit.reach + 3
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.dist < close and (foe.has.Parried or (answered and answered.name == foe.name)) then best = foe close = foe.dist end
+	end
+	if not best then return end
+	best.parriedAt = now
+	knowing(best.name).openedAt = now
+	local holding = ismouse1pressed()
+	local want = holding or (not CFG.xOnlyM1 and now - yourClickAt < 0.4)
+	-- a swing was still owed after a feint: this is the best moment for it
+	if followUp then if not CFG.xOnlyM1 then holding, want = holding or followUp.held, true end followUp = nil end
+	strike = { at = now, foe = best, held = holding, want = want }
+	-- Left Blade Sweep follows 0.65 s after the start of the right one (3 of 3)
+	local s = chase.sweep
+	if s and s.name == best.name and now - s.at < 0.8 then strike.hold = s.at + 0.74 chase.sweepTill = strike.hold end
+end
+-- somebody else close enough to use a swing you can't take back. The one you just parried can't: waiting for them only gave the opening away
+function chase.crowd(not_)
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.name ~= not_.name and foe.dist <= CFG.flowNear and not (foe.has.Stun or foe.has.Parried or foe.has.Hit) then return true end
+	end
+	return false
+end
+-- true while it has the left button; "others" = somebody else is about to hit you: that goes first
+local function hitBack(now, others)
+	local down = ismouse1pressed()
+	if down and not leftWas and now - myClickAt > 0.06 then yourClickAt = now end
+	leftWas = down
+	local k = strike
+	if not k then return false end
+	if mySwing and mySwing.start > k.at then
+		strike, struckAt = nil, now
+		mySwing.back = now - k.at
+		log(string.format("HIT BACK %.3f after the parry, %d click(s), first at %.2f%s", now - k.at, k.clicks or 0, (k.first or now) - k.at, if k.why then ", waited " .. string.format("%.2f", k.waited or 0) .. ": " .. k.why elseif not k.held then ", mouse was not held" else ""))
+		return false
+	end
+	-- still stunned from before, or somebody else attacks: that goes first, the hit waits for it instead of being given up
+	local waits = if others then "another attack is coming" else cantSwing(now)
+	if not waits and CFG.flowBack and mine.has.FeintCD and blockSince and chase.crowd(k.foe) then waits = "no way out of a swing yet" end
+	if not waits and k.hold and now < k.hold then waits = "their second sweep may come" end
+	if not waits and not k.clicks and not k.hold and now - k.at > CFG.hitBackLate and not ((k.foe.has.Stun or k.foe.has.Parried) and k.foe.dist <= kit.reach) then
+		log(string.format("no hit back: too late, %.2f after the parry", now - k.at))
+		strike = nil
+		return false
+	end
+	if waits then k.waited = (k.waited or 0) + math.min(now - (k.looked or now), 0.05) k.why = waits end
+	k.looked = now
+	local far = k.foe.dist > kit.reach + 4
+	if far or now - k.at > math.min(CFG.hitBackFor + (k.waited or 0), 1.2) then
+		if k.want then log(string.format("no hit back: %s  after %.2f, %d click(s)  on you: %s", if far then "they are out of reach" elseif not k.clicks then k.why or "?" else "the game did not take the click", now - k.at, k.clicks or 0, whatsOnMe())) end
+		strike = nil
+		return false
+	end
+	if waits or (k.clicks or 0) >= CFG.maxClicks then return false end
+	if not k.want then
+		if not CFG.xOnlyM1 then if yourClickAt > k.at then k.want = true else return false end
+		elseif down then k.want, k.held = true, true else return false end
+	end
+	if CFG.xOnlyM1 and not down then strike = nil return false end
+	if k.clickAt and now - k.clickAt < CFG.hitBackAgain then return true end
+	if held[CFG.keyParry] then keyrelease(CFG.keyParry) held[CFG.keyParry] = nil end
+	k.clicks, k.clickAt, k.first = (k.clicks or 0) + 1, now, k.first or now
+	chase.press(now)
+	leftWas = true
+	return true
+end
+
+local lastFeint, realNext = -9, false
+-- WHEN they guard, from 169 swings of yours that reached someone (2026-12-23): { guarded, swings }. Keeps learning while you play
+local habits = { opener = { 20, 63 }, combo = { 29, 31 }, ["after a parry"] = { 9, 18 }, ["late after a parry"] = { 20, 26 }, ["after they guarded"] = { 2, 31 } }
+for _, h in pairs(habits) do local n = math.min(h[2], 20) h[1], h[2] = h[1] / h[2] * n, n end
+local function moment(foe, k, now)
+	-- hits begun within 0.35 s of your parry landed half the time, later ones were guarded 20 of 26 times
+	local since = now - (k.openedAt or -9)
+	if since < 1.4 and (k.lastWasAt or -9) < k.openedAt then return if since <= 0.35 then "after a parry" else "late after a parry" end
+	if k.lastWas and now - k.lastWasAt < 1.6 then return k.lastWas end
+	return "opener"
+end
+-- this moment in general, moved by what this opponent does in it
+local function guardChance(k, m)
+	local h, own = habits[m or "opener"], k.when and k.when[m or "opener"]
+	local base = h[1] / h[2]
+	local person = ((k.guards or 0) + 0.35 * 3) / ((k.mine or 0) + 3) - 0.35          -- how far they are from the usual one
+	return ((if own then own[1] else 0) + math.clamp(base + person * 0.7, 0.03, 0.97) * 3) / ((if own then own[2] else 0) + 3)
+end
+local function learnHabit(k, m, guarded, weight)
+	if not m then return end
+	k.when = k.when or {}
+	local own = k.when[m] or { 0, 0 }
+	k.when[m] = { own[1] * 0.85 + (if guarded then weight else 0), own[2] * 0.85 + weight }
+	local h = habits[m]
+	h[1], h[2] = h[1] * 0.97 + (if guarded then weight else 0), h[2] * 0.97 + weight
+end
+local function feintMoment(k) return k.feintAt or CFG.feintAt end
+-- IS A FEINT WORTH IT? In landed hits: a real swing that meets a guard gets you parried. A feint costs time, but opens those who guard.
+-- How often the hit after a feint really lands is counted while you play, so a feint that doesn't pay off against someone fades out by itself
+chase.pay = { 4.8, 6 }
+function chase.worth(k, g)
+	local all, own = chase.pay, k.pay or { 0, 0 }
+	local lands = (own[1] + all[1] / all[2] * 3) / (own[2] + 3)
+	local real = (1 - g) - 0.8 * g
+	return g * lands + (1 - g) * real - CFG.feintCost - (if kit.name == "Fist" then 0.2 else 0) - real
+end
+function chase.payoff(k, landed)
+	k.pay = k.pay or { 0, 0 }
+	k.flops = if landed then 0 else (k.flops or 0) + 1
+	for _, p in ipairs({ k.pay, chase.pay }) do p[1], p[2] = p[1] * 0.9 + (if landed then 1 else 0), p[2] * 0.9 + 1 end
+	stats.followed, stats.followHit = (stats.followed or 0) + 1, (stats.followHit or 0) + (if landed then 1 else 0)
+end
+-- the better it is, the more often; never always, and not in a row that can be read. Drawn once per swing
+function chase.draw(k, g, more)
+	local gain = chase.worth(k, g) - more
+	local p = 1 / (1 + math.exp(-gain / 0.10))
+	if (k.fakes or 0) >= 2 then p *= 0.6 elseif (k.reals or 0) >= 3 and gain > -0.06 then p += 0.15 end
+	p = math.clamp(p, 0.10, 0.60)          -- sometimes, never always
+	p = math.min(p * CFG.feintBy, 0.80)
+	return math.random() < p, p
+end
+-- the opponent's health, to see whether a hit really did damage
+function chase.health(foe)
+	if not foe.human then foe.human = foe.model and foe.model:FindFirstChild("Humanoid") end
+	return foe.human and foe.human.Health
+end
+local judged = {}
+local function judge(now)
+	for i = #judged, 1, -1 do
+		local w = judged[i]
+		local foe, k = w.foe, knowing(w.foe.name)
+		if foe.guardAt and foe.guardAt >= w.start and not w.guard then w.guard = foe.guardAt - w.start k.guardTime = (k.guardTime or 0.30) + (math.clamp(w.guard, 0.15, 0.5) - (k.guardTime or 0.30)) * 0.4 end
+		if foe.guardUp and foe.guardAt and foe.guardAt < w.start and now - w.start < kit.windup + kit.gap + 0.05 then w.old = true end
+		if foe.has.Hit and not w.hadHit then
+			if not w.landed and w.swing.trigger and not w.swing.skill and not w.swing.cancelled then
+				learnKit("gap", now - w.swing.trigger, 0.05, 0.5)
+				local reached = math.min(foe.dist, w.far or 99, 11) if kit.name ~= "Fist" and reached > kit.reach then kit.reach = reached kitsChanged = true end
+			end
+			w.landed = true
+		elseif not foe.has.Hit then w.hadHit = false end
+		if mine.has.Parried and not w.hadParried then
+			if not w.parried and w.swing.trigger and not w.swing.skill and not w.swing.cancelled then learnKit("gap", now - w.swing.trigger, 0.05, 0.5) end
+			w.parried = true
+		elseif not mine.has.Parried then w.hadParried = false end
+		if w.landed and not w.parried and not w.hurt and not w.swing.cancelled and w.health then
+			local left = chase.health(foe)
+			if left and left < w.health - 0.05 then w.hurt = true k.hurts = (k.hurts or 0) + 1 end
+		end
+		if not w.side and (w.landed or w.parried or now - w.start > kit.windup + kit.gap) and foe.root and foe.root.Position and mine.root then
+			local d = mine.root.Position - foe.root.Position
+			local flat = Vector3.new(d.X, 0, d.Z)
+			w.side = if flat.Magnitude > 0.3 then math.deg(math.acos(math.clamp(foe.root.CFrame.LookVector:Dot(flat.Unit), -1, 1))) else 0
+			w.held = foe.has.Blocking ~= nil or foe.has.parryEvent ~= nil
+			if flat.Magnitude > 0.3 then local l = mine.root.CFrame.LookVector w.past = math.deg(math.acos(math.clamp(-(l.X * flat.X + l.Z * flat.Z) / flat.Magnitude, -1, 1))) end
+			local s = stats.sides or {} stats.sides = s
+			local key = (if w.side > 120 then "back" elseif w.side > 60 then "side" else "front") .. (if w.held then " guard" else "") .. (if w.parried then " parried" elseif w.landed then " hit" else " nothing")
+			s[key] = (s[key] or 0) + 1
+		end
+		if now - w.start > math.max(kit.windup + kit.gap + 0.24, 0.62) then                -- slow weapons land later
+			table.remove(judged, i)
+			local result
+			if w.swing.feinted then
+				if w.parried then
+					result = "feint came too late" k.feintAt = math.max(feintMoment(k) - 0.02, 0) CFG.feintAt = math.max(CFG.feintAt - 0.005, 0)
+					learnHabit(k, w.moment, true, 1)
+				elseif w.guard then
+					result = "FEINT WORKED, they guarded" stats.fooled += 1
+					k.mine = (k.mine or 0) * 0.88 + 1 k.guards = (k.guards or 0) * 0.88 + 1
+					learnHabit(k, w.moment, true, 1)
+				else
+					result = "feint, no reaction" k.feintAt = math.min(feintMoment(k) + 0.01, 0.1) CFG.feintAt = math.min(CFG.feintAt + 0.004, 0.08)
+					k.guards = (k.guards or 0) * 0.8
+					learnHabit(k, w.moment, false, 0.5)
+				end
+			elseif not w.swing.cancelled then
+				-- older swings count less and less, so it follows someone who changes their habits
+				-- a swing that reached nobody says nothing about whether they guard
+				if w.guard or w.parried or w.landed then
+					k.mine = (k.mine or 0) * 0.88 + 1
+					k.guards = (k.guards or 0) * 0.88 + (if w.guard or w.parried then 1 else 0)
+					k.guardedLast = w.guard ~= nil or w.parried == true
+					if not w.follow and not w.spent then learnHabit(k, w.moment, k.guardedLast, 1) end
+				end
+				result = if w.parried then "parried" elseif w.landed then "LANDED" elseif w.guard then "blocked" elseif w.old and foe.dist < kit.reach then "blocked by the guard they still had up" else "missed"
+				if result == "missed" then result = string.format("missed, %.1f studs away (began at %.1f, they ran %.0f)", foe.dist, w.far or -1, w.away or 0) end
+				if result ~= "missed" and not string.find(result, "missed", 1, true) then result ..= string.format(" (began at %.1f)", w.far or -1) end
+				if w.landed then stats.landed += 1 elseif w.parried or w.guard then stats.guarded += 1 end
+				if w.landed and not w.parried then chase.settled(foe.name) elseif w.parried or w.guard then chase.traded(foe.name, now) end
+				if w.follow and (w.landed or w.parried or w.guard or w.old) then chase.payoff(k, w.landed == true and not w.parried) elseif w.follow then k.flops = (k.flops or 0) + 1 end          -- a miss is a feint that brought nothing too
+			end
+			if not w.swing.cancelled then
+				if w.parried then k.gotMe = now end
+				if w.parried or w.guard or w.landed or w.old then k.touchedAt = now end
+				local was = if w.parried or w.guard then "after they guarded" elseif w.landed then "combo" else nil
+				if was then k.lastWas, k.lastWasAt = was, now end
+			end
+			if result then log(string.format("YOUR swing at %s: " .. result .. "  " .. (w.from or "") .. string.format(" at first, you looked %.0f degrees past them, %.0f degrees off their front when it landed%s", w.past or -1, w.side or -1, if w.held then ", guard up" else "") .. "  guard %s  chance they guard %.2f%s", short(foe.name), if w.guard then string.format("%.3f", w.guard) else "no", guardChance(k, w.moment),  if w.follow then "  (after a feint)" elseif w.swing.back then string.format("  (%.2f after a parry)", w.swing.back) else "")) end
+		end
+	end
+end
+-- why a real swing is the better choice right now; nil = a feint is
+local function commitWhy(foe, k, now, danger, m, start)
+	local lands = start + kit.windup + kit.gap
+	local has = foe.has
+	if realNext then return "after a feint" end
+	-- never on a first hit, whoever it is: of 7 feints in a real fight (2026-12-24) 3 were first swings, and none of the 7 hits right after them landed
+	-- first = nothing of yours has reached them for a while. A swing right after a miss is no first hit (49 chances were lost to that in one fight)
+	if m == "opener" and now - (k.touchedAt or -9) > CFG.firstAfter then return "the first hit is always a real one" end
+	local need = if k.shown then (if (k.flops or 0) >= 2 then 2 else 1) else CFG.feintHits          -- every feint that brought nothing asks for one more real hit before the next
+	if (k.hurts or 0) >= need then k.shown = true end
+	if (k.hurts or 0) < need and not (k.shown and now - (k.gotMe or -9) < 2) then return string.format("%d of %d hits that did damage", k.hurts or 0, need) end
+	-- still open when it lands: hit, don't feint. Later they are back and usually guard
+	if m == "after a parry" and lands < (k.openedAt or -9) + math.min(stunnedFor, CFG.openFor) then return "you just parried them" end
+	if danger then return "defending" end          -- waiting for their answer after a parry is no reason: a feint frees your hands for it, and a real swing got parried again and again
+	if mine.has.FeintCD or now - lastFeint < CFG.feintPause then return "feint not ready" end
+	if CFG.feintCalm > 0 and k.lastAt and now - k.lastAt < CFG.feintCalm then return "keeping the cancel for their next attack" end
+	local freeSoon = foe.outAt ~= nil and lands > foe.outAt + (if has.Parried or foe.parriedAt then stunnedFor else chase.hitOut) + 0.03
+	if has.GuardbrokenState or ((has.Hit or has.Stun or has.Parried) and not freeSoon) then return "they can't defend" end
+	if has.feintTrigger or (marker and has[marker]) or has.UsingSkill then return "they are attacking" end
+	local stung = now - (k.gotMe or -9) < 2          -- they just parried you and expect you to come back angry
+	if foe.guardAt and now - foe.guardAt < CFG.guardSpent and not stung then return "their guard is spent" end
+	local to = mine.root.Position - foe.root.Position
+	if to.Magnitude > 2 and foe.root.CFrame.LookVector:Dot(to.Unit) < 0.2 then return "they look away" end
+	-- the hit after the feint lands about half a second later: they have to be there still
+	if foe.dist > kit.reach - CFG.feintNear or chase.leaving(foe) > CFG.feintGone then return "they would be out of reach for the real one" end
+	-- a feint costs the cancel you may need yourself: with more than one opponent close it has to be worth more
+	local close = 0
+	for _, other in ipairs(foes) do if other.react and other.dist < 12 then close += 1 end end
+	local g = guardChance(k, m)
+	if stung then
+		k.gotMe = nil          -- one decision per parry
+		if math.random() < math.min(CFG.feintBack * CFG.feintBy, 0.7) then return nil end
+		return "a real one this time, they just parried you"
+	end
+	local yes, p = chase.draw(k, g, if close > 1 then 0.1 else 0)
+	if not yes then return string.format("a real one this time (feint %.0f%%)", p * 100) end
+	return nil
+end
+local function attack(root, now, danger)
+	judge(now)
+	local w = mySwing
+	if w and not w.seen then
+		w.seen = true
+		local foe = target(root)
+		if foe then
+			w.foe = foe
+			judged[#judged + 1] = { start = now, foe = foe, swing = w, hadHit = foe.has.Hit ~= nil, hadParried = mine.has.Parried ~= nil, follow = realNext, moment = moment(foe, knowing(foe.name), now), spent = foe.guardAt ~= nil and now - foe.guardAt < CFG.guardSpent }
+			w.moment = judged[#judged].moment
+			judged[#judged].health = chase.health(foe)
+			judged[#judged].far = foe.dist
+			judged[#judged].away = chase.leaving(foe)
+			local from = root.Position - foe.root.Position
+			local flat = Vector3.new(from.X, 0, from.Z)
+			local dot = if flat.Magnitude > 0.3 then foe.root.CFrame.LookVector:Dot(flat.Unit) else 1
+			judged[#judged].from = if dot < -0.35 then "from behind" elseif dot < 0.4 then "from the side" else "from the front"
+		end
+	end
+	if w and w.foe and w.feintable and not w.cancelled and not w.decided and CFG.smartFeint and not (CFG.xHand and now - (chase.handAt or -9) < 6) then
+		local k = knowing(w.foe.name)
+		if not w.fakeAt then
+			local first = w.trigger + feintMoment(k)
+			local final = w.start + kit.windup + kit.gap - CFG.feintLast          -- later than this the hit is out before the cancel counts
+			w.fakeAt = math.max(first, math.min(w.start + (k.guardTime or 0.30) - 0.02 + (math.random() - 0.5) * 0.08, final - 0.03 * math.random())) - w.trigger
+		end
+		if now - w.trigger >= w.fakeAt then
+			w.decided = true
+			local late = now - w.trigger > math.max(0.12, kit.gap * 0.6, w.fakeAt + 0.03)            -- a pause got in the way: too late to take it back
+			local why = if late then "too late" else commitWhy(w.foe, k, now, danger, w.moment, w.start)
+			if not why and feintNow(now) then
+				w.feinted = true
+				k.fakes, k.reals, k.hurts = (k.fakes or 0) + 1, 0, 0
+				log(string.format("FEINTED %s, %s, chance they guard %.2f", short(w.foe.name), w.moment or "?", guardChance(k, w.moment)))
+			else
+				if realNext and not late then realNext = false else k.reals = (k.reals or 0) + 1 if k.reals >= 2 then k.fakes = 0 end end
+				if why and why ~= "after a feint" and guardChance(k, w.moment) >= CFG.feintFrom then log(string.format("no feint against %s: %s  (chance they guard %.2f)", short(w.foe.name), why, guardChance(k, w.moment))) end
+			end
+		end
+	end
+	if w and w.feinted and not w.counted then
+		w.counted, lastFeint, realNext = true, now, true
+		if CFG.follow and ismouse1pressed() then
+			chase.hush(now, true)          -- else the game swings on by itself, straight into their guard
+			followUp = { foe = w.foe, at = now, held = ismouse1pressed(), wait = w.start + math.clamp(w.foe and knowing(w.foe.name).guardTime or 0.30, 0.25, 0.45) + 0.04 + 0.06 * math.random() + (if math.random() < 0.25 then 0.10 + 0.15 * math.random() else 0) }
+		end
+	end
+	if yourFeint then
+		local y = yourFeint
+		yourFeint, lastFeint, realNext = nil, now, true
+		local foe = y.foe or target(root)
+		log("you feinted" .. (if foe then " " .. short(foe.name) else ", nobody in front of you"))
+		if CFG.follow and foe then
+			followUp = { foe = foe, at = now, held = ismouse1pressed() }
+		end
+	end
+	-- the real swing: as soon as your hands are free, timed so it lands after their parry has run out and before they can raise the next one
+	if clickUntil and now >= clickUntil then clickUntil = nil mouse1release() end
+	local f = followUp
+	if not f then return end
+	local function drop()
+		followUp = nil
+	end
+	if mySwing then if not mySwing.cancelled then drop() end return end           -- it is on its way
+	-- the list of people is rebuilt all the time: find them again by name, and take whoever is in front when nobody was noted
+	local there
+	for _, foe in ipairs(foes) do if f.foe and foe.name == f.foe.name then there = foe end end
+	if not f.foe then there = target(root) end
+	if there then f.foe, f.lost = there, nil else f.lost = f.lost or now end
+	local why = if now - f.at > CFG.followFor then (if f.clicks then "the game did not take the click" else "no opening in time")
+		elseif f.lost and now - f.lost > 0.6 then "they are gone"
+		elseif there and there.dist > 18 then "they are too far away" else nil
+	if not why and not there then f.from = nil return end
+	if why then
+		log(string.format("no real swing after the feint: %s (%.2f s)", why, now - f.at))
+		drop()
+		return
+	end
+	-- first the defense, then the hit: it waits instead of giving up
+	if danger or mine.has.Stun or f.foe.dist > kit.reach or (CFG.bareFollow and not (f.foe.guardAt and now - f.foe.guardAt < CFG.guardSpent) and chase.bare(now)) then f.from = nil return end
+	f.from = f.from or now
+	local lands = now + kit.windup + kit.gap
+	-- their guard is still up: land just after it drops. They can't raise the next one in time, because that is locked until the same moment
+	local open = f.foe.guardAt == nil or lands >= f.foe.guardAt + CFG.strikeAfter
+	if CFG.xOnlyM1 and not ismouse1pressed() then if f.held then drop() end return end          -- you let go: no hit
+	if (f.foe.guardUp or now >= (f.wait or 0)) and now - f.from >= 0.03 and not parrying(now) and not dodging(now) and open then
+		-- the click stays pending until your swing really starts, and is repeated when the game swallowed it
+		if f.clicks and (now - f.clickAt < 0.22 or f.clicks >= CFG.maxClicks) then return end
+		f.clicks, f.clickAt = (f.clicks or 0) + 1, now
+		chase.press(now)
+		log(string.format("real swing %.3f after the feint%s", now - f.at, if f.clicks > 1 then ", click " .. f.clicks else ""))
+	end
+end
+
+-- YOUR OWN SKILLS. The number keys put a skill's tool into your hand and that casts it (read in the game's hotbar code, 2026-12-23). While it runs
+-- the game takes no F (15 of 15 presses seen were refused), and a right click would CANCEL it: so the script keeps its hands off completely, and your
+-- held click goes on right after. Pressed in the middle of a swing the game may swallow the key: then it is pressed again as soon as you are free
+chase.slots, chase.known, chase.was, chase.slotOf = {}, {}, {}, {}
+do
+	for i = 0x30, 0x39 do chase.slots[#chase.slots + 1] = i chase.slotOf[i] = if i == 0x30 then 10 else i - 0x30 end
+	local folder = Store:FindFirstChild("Settings")
+	local names = { "Hotbar Special" }
+	for i = 1, 10 do names[#names + 1] = "Hotbar " .. i .. " Secondary" end
+	for i = 1, 5 do names[#names + 1] = "Hotbar Extra " .. i end
+	for i, n in ipairs(names) do
+		local v = folder and folder:FindFirstChild(n)
+		local key = v and type(v.Value) == "string" and string.match(v.Value, "^%u$")
+		if key then chase.slots[#chase.slots + 1] = string.byte(key) chase.slotOf[string.byte(key)] = if i == 1 then 11 elseif i <= 11 then i - 1 else i end
+	end
+	if isfile(CFG.keysFile) then
+		for key, name in string.gmatch(readfile(CFG.keysFile), "key(%d+)=([^\n]+)") do chase.known[tonumber(key)] = name end
+	end
+end
+-- in your bag and not cooling down? the same thing the game's own hotbar looks at
+function chase.ready(name)
+	local bag = lp:FindFirstChild("Backpack")
+	for _, t in ipairs(bag and bag:GetChildren() or {}) do
+		if t.Name == "skillTemplate" and t:GetAttribute("ToolName") == name then return not t:FindFirstChild("Cooldown") and not t:FindFirstChild("SuperCooldown") end
+	end
+	return false
+end
+-- nobody is open and somebody close could attack any moment: true for as long as a swing should wait
+-- someone near you stands in a counter: your own swing would only set it off
+function chase.stance(now)
+	for _, c in pairs(casts) do
+		local k = chase.skillInfo(c.name)
+		if k and k.stance and not c.gone and now - c.start < 3 and c.foe.dist < 14 then return true end
+	end
+	return false
+end
+function chase.risky(now)
+	if not CFG.careful then return false end
+	local close, open = false, false
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.seen == now and foe.dist <= 12 then
+			local has, k = foe.has, learned[foe.name]
+			local since = k and k.lastAt and now - k.lastAt or 9
+			local is = has.Hit or has.Stun or has.Parried or has.GuardbrokenState or (foe.parriedAt and now - foe.parriedAt < stunnedFor)
+				or (since > 0.3 and since < 0.62) or (k and k.lastWas == "combo" and now - k.lastWasAt < 0.35)
+			if is then open = true else close = true end
+		end
+	end
+	if not close or open or mySwing or strike or followUp then chase.wary = nil return false end
+	chase.wary = chase.wary or now
+	return now - chase.wary < CFG.carefulFor
+end
+-- is there anything in the slot of this key?
+function chase.filled(key)
+	local at = lp:FindFirstChild("PlayerGui")
+	for _, n in ipairs({ "HUD_Stay_Inset", "Gameplay", "Inventory", "Slots" }) do at = at and at:FindFirstChild(n) end
+	if not at then return true end
+	local slot = at:FindFirstChild(tostring(chase.slotOf[key]))
+	return slot ~= nil and slot:FindFirstChild("Tool") ~= nil
+end
+-- weapon out or not, and anything else in your hands: a key that changed one of these did its job and was no swallowed skill
+function chase.hands()
+	local bag = lp:FindFirstChild("Backpack")
+	local combat = bag and bag:FindFirstChild("Combat")
+	local text = tostring(combat and combat:GetAttribute("ToolEquipped"))
+	for _, c in ipairs(mine.model:GetChildren()) do if c.ClassName == "Tool" and c.Name ~= "Combat" then text = text .. c.Name end end
+	return text
+end
+-- the held click makes way, and is remembered
+function chase.makeWay(now)
+	if clickUntil then clickUntil = nil mouse1release() end
+	strike, followUp, freeSince, kept = nil, nil, nil, 0
+end
+-- the borrowed names; every new character has its own pair
+function chase.named(me, from, to)
+	local o = me and me:FindFirstChild(from)
+	if not o then return nil end
+	return nil          -- never write a Name: see patch.py
+end
+function chase.back() return nil end
+-- YOUR SPEED. The game keeps the number twice: in a pattern every new character copies, and in your character's own copy
+chase.walkAt = 0x1C8          -- where the humanoid's WalkSpeed is (measured); only read, to tell the two apart
+function chase.poke(slot, value)
+	local ok, v = pcall(memory_read, "double", slot.addr)
+	if not ok or type(v) ~= "number" or math.abs(v - slot.v) > 0.0001 then return false end          -- somebody else's by now: never touched again
+	if math.abs(value - v) > 0.0001 then
+		if not pcall(memory_write, "double", slot.addr, value) then return false end
+		slot.v = value
+	end
+	return true
+end
+function chase.findPace(me)
+	local began = tick()
+	chase.finding = true
+	-- one search for two numbers: the menu's scroll wheel needs the camera's
+	local scan, job = _G.dsScan, tostring(game.JobId)
+	local ok, list = true, scan and scan.job == job and scan.of == me.Address and scan.list
+	if not list then
+		-- with the wheel helper only one number is needed: 7 s instead of 18 (measured in the game, 2026-12-23)
+		ok, list = pcall(getgc, if _G.dsHelper then { "BaseWalkSpeed" } else { "BaseWalkSpeed", "currentSubjectDistance" })
+		if ok and type(list) == "table" then _G.dsScan = { job = job, at = tick(), list = list, of = if me:FindFirstChild("Humanoid") then me.Address else 0 } end
+	end
+	local slots = {}
+	if ok and type(list) == "table" then
+		for _, e in ipairs(list) do
+			local v = tonumber(e.value)
+			if e.key ~= "currentSubjectDistance" and e.type == "number" and e.addr and v and v >= 15.9 and v <= CFG.paceTop + 0.1 then
+				local fine, now = pcall(memory_read, "double", e.addr)
+				if fine and type(now) == "number" and math.abs(now - v) < 0.01 then slots[#slots + 1] = { addr = e.addr, v = now } end
+			end
+		end
+	end
+	if #slots == 0 or #slots > 6 then log("speed: number not found, " .. #slots .. string.format(" places, %.1f s", tick() - began)) chase.finding = false return end
+	for _, s in ipairs(slots) do chase.poke(s, CFG.paceWalk) end
+	task.spawn(function()
+		local own, human
+		pcall(function() human = me:FindFirstChild("Humanoid").Address end)
+		task.wait(0.25)
+		for _, s in ipairs(slots) do
+			local ok1, a = pcall(memory_read, "float", (human or 0) + chase.walkAt)
+			if not human or not ok1 or not running then break end
+			chase.poke(s, CFG.paceWalk + 0.5)
+			task.wait(0.2)
+			local ok2, b = pcall(memory_read, "float", human + chase.walkAt)
+			chase.poke(s, CFG.paceWalk)
+			if ok2 and type(a) == "number" and type(b) == "number" and b - a > 0.2 and b - a < 0.8 then own = s break end
+			task.wait(0.15)
+		end
+		local p = { job = tostring(game.JobId), of = if human then me.Address else 0, own = own, rest = {} }
+		for _, s in ipairs(slots) do if s ~= own then p.rest[#p.rest + 1] = s end end
+		_G.dsPace = p
+		chase.finding = false
+		log(string.format("speed: ready after %.1f s, %d places, %s", tick() - began, #slots, if own then "follows every move" else "one steady boost"))
+	end)
+end
+-- what helps you run right now: how fast you should really be
+-- nobody has fought you lately
+function chase.unfought()
+	local tags = lp:FindFirstChild("CombatTags")
+	return tags ~= nil and #tags:GetChildren() == 0
+end
+function chase.hurry(v, now) chase.rush, chase.rushAt = v, now end
+-- the number a new character copies, looked for while you have no body yet: nobody can hit you, so the long search costs nothing
+function chase.early(me, now)
+	if not (CFG.xBoost and CFG.speed and on and me) or chase.finding or chase.earlyDone == tostring(game.JobId) or type(getgc) ~= "function" or type(memory_write) ~= "function" then return end
+	if me:FindFirstChild("Humanoid") then return end
+	local p = _G.dsPace
+	if p and p.job == tostring(game.JobId) then return end
+	chase.earlyDone = tostring(game.JobId)
+	chase.findPace(me)
+end
+chase.SLOWS = { RunningSlow = 0.65, DecelerateSlow = 0.65, ShadowSlow = 0.65, GunbashSlow = 0.75, ArrowSlow = 0.75, WindSlow = 0.75, NormalSlow = 0.75, ["Leap Of Faith Slow"] = 0.75 }
+-- the game's own sprint mark is a value inside States, not a tag on you: missed until now, so the boost came on top of the sprint
+function chase.sprints(me)
+	if not (CFG.xFree or CFG.xStick) then return mine.has.ClientRunning ~= nil end
+	if chase.runOf ~= me.Address or not chase.runMark then
+		local states = me:FindFirstChild("States")
+		chase.runOf, chase.runMark = me.Address, states and states:FindFirstChild("ClientRunning")
+	end
+	return chase.runMark ~= nil and chase.runMark.Value == true
+end
+-- how much of a run is left with your health and life force
+function chase.tired(me, now)
+	if now - (chase.tiredAt or -9) < 0.3 then return chase.tiredBy or 1 end
+	chase.tiredAt = now
+	local human, life = me:FindFirstChild("Humanoid"), me:FindFirstChild("Lifeforce")
+	if not human or not life then chase.tiredBy = 1 return 1 end
+	local ok, by = pcall(function()
+		if chase.lifeOf ~= me.Address then chase.lifeOf, chase.lifeMost = me.Address, 1 end
+		chase.lifeMost = math.max(chase.lifeMost, tonumber(life.Value) or 1)          -- Matcha can't read the maximum: the highest seen stands for it
+		local most = chase.lifeMost
+		local h, l = human.Health / math.max(human.MaxHealth, 1), if type(most) == "number" and most > 0 then life.Value / most else 1
+		local race = me:GetAttribute("Race")
+		if race == "Demon" then
+			local least = math.min(h, l)
+			return 1 - (if least <= 0.1 then 0.4 elseif least <= 0.2 then 0.35 elseif least <= 0.3 then 0.3 elseif least <= 0.4 then 0.25 elseif least <= 0.5 then 0.2 elseif least <= 0.7 then 0.1 elseif least <= 0.9 then 0.05 else 0)
+		end
+		return 1 - math.clamp((1 - (h + l) / 2) * math.max(1 - (me:GetAttribute("Strength") or 0) / 280, 0.5), 0, 0.4)
+	end)
+	chase.tiredBy = if ok and type(by) == "number" and by == by then math.clamp(math.floor(by * 20 + 0.5) / 20, 0.6, 1) else 1
+	return chase.tiredBy
+end
+-- is really nobody around? Everything stands still during the search, and somebody 40 studs away is there within a second or two.
+-- NPCs that never fight don't count. After a minute of waiting a smaller distance has to do, or a full server would never give you your speed
+function chase.alone(now)
+	if now - (chase.aloneAt or -9) < 0.5 then return chase.aloneIs end
+	chase.aloneAt, chase.aloneIs = now, false
+	local root, live = mine.root, workspace:FindFirstChild("Live")
+	local here = root and root.Position
+	if not here or not live then return false end
+	local far = if now - (chase.paceBorn or now) > 60 then CFG.aloneLate else CFG.alone
+	for _, m in ipairs(live:GetChildren()) do
+		if m.Name ~= lp.Name and m.Address ~= mine.at and m:GetAttribute("Civ") ~= true then
+			local r = m:FindFirstChild("HumanoidRootPart")
+			local at = r and r.Position
+			if at and (at - here).Magnitude < far then return false end
+		end
+	end
+	chase.aloneIs = true
+	return true
+end
+-- PUT BACK BY THE GAME: a jump against the way you were running, too far for your own feet. Then this server's limit was lower: stay below it
+function chase.watchBack(root, now)
+	local at, was, t = root.Position, chase.backAt, now - (chase.backT or -9)
+	chase.backAt, chase.backT = at, now
+	local has = mine.has
+	if chase.backOf ~= mine.at or has.isDashing or has.Hit or has.Stun or has.PauseCharacter or chase.leap or chase.using or trip then chase.backOf, chase.backWay, chase.backV, chase.backFree = mine.at, nil, 0, now return end
+	if not was or t <= 0 or t > 0.2 or now - (chase.backFree or -9) < 0.6 then chase.backWay = nil return end
+	local d = Vector3.new(at.X - was.X, 0, at.Z - was.Z)
+	local far, way, v = d.Magnitude, chase.backWay, chase.backV or 0
+	if way and v > CFG.safeLeast and far > 4 and far > v * t * 2.5 and far < 60 and d:Dot(way) < -0.5 * far then
+		local s = _G.dsSafe
+		if not s or s.job ~= tostring(game.JobId) then s = { job = tostring(game.JobId), v = 99, n = 0 } _G.dsSafe = s end
+		s.v, s.n = math.clamp(math.min(s.v, v) - 3, CFG.safeLeast, CFG.safeTop), s.n + 1
+		log(string.format("PULLED BACK %.1f studs at %.0f studs/s: from now on %.0f at most here", far, v, s.v))
+		chase.backWay, chase.backV, chase.backFree = nil, 0, now
+	elseif far > 0.05 then
+		chase.backWay = d.Unit
+		chase.backV = v + (math.min(far / t, 60) - v) * math.min(t / 0.15, 1)
+	else chase.backV = v * 0.8 end
+end
+function chase.pace(me, now)
+	local dt = math.clamp(now - (chase.paceAt or now), 0, 0.05)
+	chase.paceAt = now
+	local p = _G.dsPace
+	if p and p.job ~= tostring(game.JobId) then p = nil _G.dsPace = nil end
+	if chase.paceOf ~= me.Address then chase.paceOf, chase.paceBorn, chase.looks = me.Address, now, 0 end
+	if p and p.of ~= me.Address then p.own = nil end          -- a new character copied the steady one
+	if not p or p.of ~= me.Address then
+		-- looking for it takes about 4 seconds in which nothing else runs: only when nobody is near and you do nothing
+		if not (CFG.speed and on and chase.calm and not chase.finding and not ismouse1pressed() and not _G.limbBusy and not _G.dsMenu and not mine.has.ForceField and #lp.CombatTags:GetChildren() == 0 and (_G.dsHelper ~= nil or now - chase.paceBorn > 12) and chase.alone(now)) then chase.quietAt = now
+		elseif now - (chase.quietAt or now) > (if CFG.xFree then 2 else 4) and now - chase.paceBorn > (if CFG.xFree then 2 else 6) and chase.looks < (if p then 1 else 2) and type(getgc) == "function" and type(memory_write) == "function" then
+			chase.looks += 1 chase.quietAt = now
+			chase.findPace(me)
+		end
+	end
+	if not p or chase.finding then return end
+	-- the sliders scale the top speeds and nothing else: speeding up and slowing down stay as soft as they are. 1 = what was tuned in real fights
+	local by = (1 + CFG.speedBy) / 1.15
+	local around = now - (chase.flankAt or -9) < 0.12
+	local returning = if now - (chase.returnAt or -9) < 0.07 then CFG.returnBy else 1          -- the way back after a dodge has a knob of its own
+	local cap = if around then CFG.backBy else by * returning
+	local walk = if CFG.speed then CFG.paceWalk * by else CFG.paceNormal
+	local all = if CFG.xBoost and CFG.speed then CFG.paceNormal + (CFG.paceSteady - CFG.paceNormal) * math.min(CFG.speedBy / 0.15, 1.35) else walk
+	for i = #p.rest, 1, -1 do if p.rest[i].v ~= all and not chase.poke(p.rest[i], all) then table.remove(p.rest, i) end end
+	if not p.own then return end
+	local want, has = walk, mine.has
+	local hunting = now - (chase.huntAt or -9) < 0.07
+	local held_ = CFG.xFree and (has.Blocking or has.Stun) ~= nil
+	local factor = if mySwing or held_ then 0.65 else 1
+	if CFG.xFree then
+		for name, by in pairs(chase.SLOWS) do if has[name] then factor *= by break end end
+		if chase.sprints(me) and not mySwing and not held_ then factor *= chase.tired(me, now) end
+	end
+	-- the game slows steps to the side (0.85) and back (0.65), measured against your view
+	if (CFG.xBoost or CFG.xFree) and chase.way and now - (chase.wayAt or -9) < 0.12 then
+		local view = workspace.CurrentCamera.CFrame.LookVector
+		local flat = Vector3.new(view.X, 0, view.Z)
+		if flat.Magnitude > 0.05 then
+			local d = flat.Unit:Dot(chase.way)
+			factor *= if d > 0.5 then 1 elseif d < -0.5 then 0.65 else 0.85
+		end
+	elseif CFG.xFree then          -- your own keys
+		local f = (if iskeypressed(0x57) then 1 else 0) - (if iskeypressed(0x53) then 1 else 0)
+		local side = iskeypressed(0x41) ~= iskeypressed(0x44)
+		factor *= if f < 0 then 0.65 elseif f == 0 and side then 0.85 else 1
+	end
+	local plus = if chase.sprints(me) and not mySwing and not held_ then 9 else 0
+	local keep = CFG.xFree and CFG.speed and on and not _G.limbBusy and not has.PauseCharacter
+	if CFG.speed and on and not _G.limbBusy then
+		if keep then want = (walk + (if plus == 0 and not held_ and not mySwing and iskeypressed(CFG.keyRun) and chase.nearest() > 9 then 9 else plus)) / factor - plus elseif armed and mySwing and ismouse1pressed() then want = CFG.paceFight * by end
+		if chase.rush and now - chase.rushAt < 0.07 then
+			want = math.max(want, math.min(chase.rush, if hunting then (if mySwing then CFG.huntSwing else CFG.huntMost) * cap else CFG.paceMost * by * returning) / factor - plus)
+			if returning < 1 then want = math.min(want, math.max(math.min(chase.rush, CFG.runLook * returning) / factor - plus, CFG.stickLeast)) end
+			if around and CFG.backBy < 1 then want = math.min(want, math.max(chase.rush / factor - plus, CFG.stickLeast)) end
+		end
+		if CFG.xStick and hunting and chase.rush and now - (chase.gentleAt or -9) < 0.07 then want = math.min(want, math.max(chase.rush / factor - plus, if CFG.xFree then math.max(CFG.stickLeast - plus, 1) else CFG.stickLeast)) end
+		-- never faster than a run looks, unless they are faster themselves
+		if CFG.xStick then want = math.min(want, math.max(math.max((if mySwing then CFG.runSwing else CFG.runLook) * cap, (if now - (chase.theirsAt or -9) < 0.2 then chase.theirs else 0) + CFG.runOver) / factor - plus, CFG.stickLeast)) end
+		want = math.min(want, if hunting then CFG.huntTop else CFG.paceTop)
+		-- what you really reach never goes over the safe speed, whatever the sliders say
+		local safe = math.min(if now - (chase.theirsAt or -9) < 0.2 and chase.theirs > 28 then CFG.safeRun else CFG.safeTop, _G.dsSafe and _G.dsSafe.job == tostring(game.JobId) and _G.dsSafe.v or 99)
+		want = math.min(want, math.max(safe / factor - plus, CFG.stickLeast))
+	end
+	local v = p.own.v
+	-- a swing begins or ends while you hunt: the game's factor jumps, your real speed must not
+	if v > walk + 2 and chase.wasFactor and (chase.wasFactor ~= factor or chase.wasPlus ~= plus) then v = math.clamp((v + chase.wasPlus) * chase.wasFactor / factor - plus, walk, CFG.huntTop) end
+	chase.wasFactor, chase.wasPlus = factor, plus
+	local fresh = now - (chase.huntAt or -9) < 0.6
+	local up, down = if hunting then CFG.huntUp else CFG.paceUp, if fresh then CFG.huntDown else CFG.paceDown
+	if returning > 1 then up *= returning end
+	local round = now - (chase.softAt or -9) < 0.06
+	local force = chase.force or 0
+	local jerk = if round then CFG.paceJerk else CFG.safeJerk
+	force += math.clamp(math.clamp((want - v) * CFG.paceEase, -down, up) - force, -jerk * dt, jerk * dt)
+	local new = v + force * dt
+	if (new - want) * (v - want) <= 0 or math.abs(new - want) < 0.05 then new, force = want, 0 end
+	chase.force = force
+	v = p.own.v
+	if math.abs(new - v) > 0.02 or (new == want and new ~= v) then
+		if not chase.poke(p.own, new) then p.own = nil log("speed: your number is gone, waits for a quiet moment") p.of = nil end
+	end
+	stats.pace = math.max(stats.pace or 0, new)
+end
+-- RUNS towards a direction with the same keys you would use. Your own keys always count: nothing is pressed against them
+function chase.steer(root, way, now)
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local ahead = Vector3.new(view.X, 0, view.Z)
+	if ahead.Magnitude < 0.05 then return false end
+	ahead = ahead.Unit
+	local old = chase.way
+	if now - (chase.softAt or -9) < 0.06 and old and now - chase.wayAt < 0.12 and old:Dot(way) > -0.2 then
+		local mid = old + (way - old) * (1 - math.exp(-(now - chase.wayAt) / CFG.wayEase))          -- only while going around somebody. After a runner it stays direct: there every moment counts
+		if mid.Magnitude > 0.2 then way = mid.Unit end
+	end
+	chase.way, chase.wayAt = way, now
+	local front, side = ahead:Dot(way), Vector3.new(-ahead.Z, 0, ahead.X):Dot(way)
+	local flips = chase.flips
+	if not flips then flips = {} chase.flips = flips end
+	local function want(key, against, much)
+		if chase.keys[key] and not iskeypressed(key) then chase.keys[key] = nil chase.let[key] = now end          -- you let go of the same key yourself
+		local was = chase.keys[key]
+		if now - (flips[key] or -9) < (if now - (chase.softAt or -9) < 0.06 then CFG.keyRest else 0) and (if was then much > -0.1 else much < 0.7) then return end
+		if chase.keys[key] and not iskeypressed(key) then chase.keys[key] = nil chase.let[key] = now end          -- you let go of the same key yourself
+		if much > 0.42 and not iskeypressed(key) and not (iskeypressed(against) and not chase.keys[against]) then keypress(key) chase.keys[key] = true
+		elseif much < 0.30 and chase.keys[key] then keyrelease(key) chase.keys[key] = nil chase.let[key] = now end
+		if chase.keys[key] ~= was then flips[key] = now end
+	end
+	want(0x57, 0x53, front) want(0x53, 0x57, -front) want(0x44, 0x41, side) want(0x41, 0x44, -side)
+	chase.goalAt = now
+	return true
+end
+-- how fast to come closer: quick from far, softly slower the nearer you are, never slower than they run away
+function chase.closing(foe, way, left)
+	local v = foe.root.AssemblyLinearVelocity
+	return math.clamp(left * 6, 8, CFG.paceMost) + math.max(v.X * way.X + v.Z * way.Z, 0) * 0.8
+end
+function chase.nudge(root, dir, studs) root.Position = root.Position + dir * studs end
+-- only while you swing and steer yourself, nothing is coming, and your feet really go that way (a wall in front of you stops them: then no step)
+function chase.stride(root, now, danger)
+	if danger or not on or chase.leap or trip or chase.using or _G.limbBusy or now - (chase.stepAt or -9) < 0.1 then return end
+	local swinging = mySwing ~= nil and armed
+	if not (if swinging then CFG.glide else CFG.quick) or now - (chase.strideAt or -9) < (if chase.blink then 0.045 elseif swinging then CFG.glideEvery else CFG.quickEvery) or not isrbxactive() or _G.dsMenu then return end
+	local has = mine.has
+	if has.Stun or has.Hit or has.Parried or has.PauseCharacter or has.Blocking or has.isDashing then return end
+	local f = (if iskeypressed(0x57) then 1 else 0) - (if iskeypressed(0x53) then 1 else 0)
+	local r = (if iskeypressed(0x44) then 1 else 0) - (if iskeypressed(0x41) then 1 else 0)
+	if f == 0 and r == 0 then chase.pad, chase.blink = nil, nil return end
+	local pad = f * 3 + r
+	if CFG.quick and pad ~= chase.pad and now - (chase.blinkAt or -9) > CFG.burstAgain then chase.blink, chase.blinkAt = 1, now end
+	chase.pad = pad
+	if chase.blink and now - chase.blinkAt > 0.5 then chase.blink = nil end
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local ahead = Vector3.new(view.X, 0, view.Z)
+	if ahead.Magnitude < 0.05 then return end
+	ahead = ahead.Unit
+	local dir = (ahead * f + Vector3.new(-ahead.Z, 0, ahead.X) * r).Unit
+	local v = root.AssemblyLinearVelocity
+	if v.X * dir.X + v.Z * dir.Z < 5 or math.abs(v.Y) > 12 then return end
+	-- never into or past somebody
+	for _, foe in ipairs(foes) do
+		if foe.root and foe.dist < 5 then
+			local to = foe.root.Position - root.Position
+			local flat = Vector3.new(to.X, 0, to.Z)
+			if flat.Magnitude < 4.5 and flat.Magnitude > 0.1 and dir:Dot(flat.Unit) > 0.5 then return end
+		end
+	end
+	chase.strideAt = now
+	stats.strides = (stats.strides or 0) + 1
+	local size = if swinging then CFG.glideStep else CFG.quickStep
+	if chase.blink then
+		size = CFG.burst[chase.blink]
+		chase.blink += 1
+		if chase.blink > #CFG.burst then chase.blink = nil end
+	end
+	chase.nudge(root, dir, size)
+end
+-- your hit threw them back: up to them again at once, so the combo goes on. Only while you hold M1, only the one you just hit, and never into an attack
+function chase.yaw(v) return math.deg(math.atan2(v.Z, v.X)) end
+function chase.apart(a, b) return (a - b + 180) % 360 - 180 end
+function chase.locked(root)
+	return math.abs(chase.apart(chase.yaw(root.CFrame.LookVector), chase.yaw(workspace.CurrentCamera.CFrame.LookVector))) < 4
+end
+-- turns the view a little towards a spot. True while the view is what turns you
+function chase.view(root, spot, now)
+	if not chase.locked(root) and now - (chase.lockAt or -9) > 0.25 then return false end
+	if chase.locked(root) then chase.lockAt = now end
+	local look = workspace.CurrentCamera.CFrame.LookVector
+	if math.abs(look.Y) > 0.97 then return true end
+	local have = chase.yaw(look)
+	local v = chase.sight
+	if not v or now - v.at > 0.2 then v = { at = now, px = 0, from = have, since = now, rest = 0 } chase.sight = v end
+	local dt = math.clamp(now - v.at, 0, 0.05)
+	-- how many degrees one pixel turns, learned from what the last pixels did
+	if now - v.since > 0.12 then
+		if math.abs(v.px) > 25 then
+			local got = chase.apart(have, v.from) / v.px
+			if got > 0.04 and got < 2.5 then chase.scale = (chase.scale or CFG.viewScale) + (got - (chase.scale or CFG.viewScale)) * 0.35 end
+		end
+		v.px, v.from, v.since = 0, have, now
+	end
+	v.at = now
+	local to = spot - root.Position
+	local off = chase.apart(chase.yaw(to), have)
+	local soft = now - (chase.softAt or -9) < 0.06
+	if not soft then v.rate = nil end
+	if not soft and math.abs(off) < CFG.viewIn then return true end
+	local far = math.max(math.abs(off) - CFG.viewIn2, 0) * (if off < 0 then -1 else 1)
+	local aim = math.clamp(far * CFG.viewSoft2 * 60 * CFG.turnBy, -CFG.viewTop * CFG.turnBy, CFG.viewTop * CFG.turnBy)
+	local rate = v.rate or 0
+	rate = if aim * rate >= 0 and math.abs(aim) < math.abs(rate) then aim else rate + math.clamp(aim - rate, -CFG.viewRamp * CFG.turnBy * dt, CFG.viewRamp * CFG.turnBy * dt)          -- never past them
+	v.rate = rate
+	if rate == 0 and soft then v.rest = 0 return true end
+	local top = CFG.viewTop * dt
+	local turn = (if soft then rate * dt else math.clamp(off * math.min(CFG.viewSoft * CFG.turnBy * dt * 60, 0.5), -top, top)) / (chase.scale or CFG.viewScale) + v.rest
+	local px = if turn >= 0 then math.floor(turn) else math.ceil(turn)
+	v.rest = turn - px
+	if px ~= 0 then mousemoverel(px, 0) v.px += px end
+	return true
+end
+-- the next point on the curve around them: at most backArc degrees further towards their back, on the side you are already on
+function chase.around(root, foe, near)
+	local at, look = root.Position, foe.root.CFrame.LookVector
+	local v = foe.root.AssemblyLinearVelocity
+	local lead = Vector3.new(v.X, 0, v.Z) * 0.06
+	if lead.Magnitude > 2 then lead = lead.Unit * 2 end
+	local spot = foe.root.Position + lead
+	local from = Vector3.new(at.X - spot.X, 0, at.Z - spot.Z)
+	local back = Vector3.new(-look.X, 0, -look.Z)
+	if from.Magnitude < 0.3 or back.Magnitude < 0.1 then return nil end
+	back = back.Unit
+	local here = math.atan2(from.Z, from.X)
+	local diff = (math.atan2(back.Z, back.X) - here + math.pi) % (2 * math.pi) - math.pi
+	if CFG.xAngle and foe.angle and tick() < (foe.angleTill or -9) then
+		diff = (diff + math.rad(foe.angle) + math.pi) % (2 * math.pi) - math.pi
+	elseif (CFG.xSmart or CFG.xAround) and foe.pick then
+		-- in front of them both ways are open: the one picked for this time. It may stop a little short, at their side
+		if math.abs(diff) > math.rad(CFG.smartSide) and foe.pick * diff < 0 then diff += foe.pick * 2 * math.pi end
+		local lean = math.rad(foe.lean or 0)
+		diff = if math.abs(diff) > lean then diff - lean * (if diff > 0 then 1 else -1) else 0
+	-- straight in front of them both sides are as good: keeps the one it began with
+	elseif math.abs(diff) > 2.6 then
+		local side = if foe.side and tick() - foe.sideAt < 1.5 then foe.side else (if diff >= 0 then 1 else -1)
+		if side * diff < 0 then diff += side * 2 * math.pi end
+	end
+	foe.side, foe.sideAt = (if diff >= 0 then 1 else -1), tick()
+	local arc = math.rad(CFG.backArc)
+	local angle = here + math.clamp(diff, -arc, arc)
+	return Vector3.new(spot.X + math.cos(angle) * near, at.Y, spot.Z + math.sin(angle) * near), math.deg(math.abs(diff)), from.Magnitude, -from.Unit
+end
+-- one soft step to a point, turning towards them a little at the same time
+function chase.glideTo(root, goal, face, most, was)
+	local at = root.Position
+	local flat = Vector3.new(goal.X - at.X, 0, goal.Z - at.Z)
+	local dist = flat.Magnitude
+	if dist < 0.15 then return 0, nil end
+	local size = math.min(most, was + CFG.easeIn, math.max(dist * 0.45, 0.25), dist)
+	local way = flat.Unit
+	local look = root.CFrame.LookVector
+	if face and tick() - (chase.lockAt or -9) > 0.25 and look.X * face.X + look.Z * face.Z < 0.94 then
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		local mid = flatLook + face * 0.8
+		if mid.Magnitude < 0.45 then mid = flatLook + Vector3.new(-look.Z, 0, look.X) * 0.8 end
+		local new = at + way * size
+		root.CFrame = CFrame.lookAt(new, new + mid.Unit)
+	else chase.nudge(root, way, size) end
+	return size, way
+end
+-- they can't raise a guard right now: no need to go anywhere, hit them from where you are
+function chase.helpless(foe, now)
+	local has = foe.has
+	if has.GuardbrokenState then return "guard broken" elseif has.Stun or has.Parried then return "stunned" elseif has.Hit then return "hit" elseif has.PauseCharacter then return "held" end
+	return if foe.parriedAt and now - foe.parriedAt < stunnedFor - 0.1 then "just parried" else nil
+end
+-- which way around, and how far: never the same side three times in a row, away from a wall it just met
+function chase.choose(foe, now)
+	local side = if math.random() < 0.65 then -(foe.pick or (if math.random() < 0.5 then 1 else -1)) else (foe.pick or 1)
+	if side == foe.pick and (foe.same or 0) >= 1 then side = -side end
+	if foe.wall and now - foe.wallAt < 4 then side = -foe.wall end
+	foe.same = if side == foe.pick then (foe.same or 0) + 1 else 0
+	foe.pick, foe.lean = side, if math.random() < 0.4 then CFG.smartLean * (0.5 + 0.5 * math.random()) else 8 * math.random()
+	log(string.format("GOING %s around %s%s", if side == 1 then "one way" else "the other way", short(foe.name), if foe.lean > 9 then ", to their side" else ", to their back"))
+	if side == 1 then stats.pickedLeft = (stats.pickedLeft or 0) + 1 else stats.pickedRight = (stats.pickedRight or 0) + 1 end
+end
+-- who can't turn on you right now: true and why
+function chase.openBack(foe, now)
+	local has = foe.has
+	if has.UsingSkill or has.MoveKey then return nil end
+	if has.Parried then return "parried" elseif has.Stun then return "stunned" elseif has.Hit then return "hit" elseif has.Blocking then return "guarding" end
+	if strike and strike.foe == foe then return "just parried" end
+	if has.PauseCharacter or has.NoRotate or has.GuardbrokenState then return "held" end
+	if (has.feintTrigger or (marker and has[marker])) and not CFG.xAround then return nil end          -- they swing at you right now: the parry goes first
+	if foe.guardAt and now - foe.guardAt < CFG.guardSpent then return "their guard is spent" end
+	if chase.leaving(foe) > 8 then return nil end          -- running: the hunt is faster, and their back is to you anyway
+	return if CFG.backFree then "nothing coming" else nil
+end
+-- something is coming that no parry stops
+function chase.dodgeOnly(now)
+	for _, x in ipairs(chase.threats or {}) do if x.hit > now - 0.05 and (not x.parryable or x.dash) then return true end end
+	return false
+end
+-- which way round is shorter and free. pick 1 = the angle grows
+function chase.sides(root, foe)
+	local d, look = root.Position - foe.root.Position, foe.root.CFrame.LookVector
+	local here = math.atan2(d.Z, d.X)
+	local diff = math.deg((math.atan2(-look.Z, -look.X) - here + math.pi) % (2 * math.pi) - math.pi)
+	return diff, here
+end
+function chase.mySide(root, foe, now)
+	local a, d = iskeypressed(0x41) and not chase.keys[0x41], iskeypressed(0x44) and not chase.keys[0x44]
+	if a == d then return end
+	local _, here = chase.sides(root, foe)
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local right = -math.sin(here) * -view.Z + math.cos(here) * view.X          -- does a growing angle lead to your right?
+	foe.pick, foe.lean, foe.choseAt, foe.yours = if (right > 0) == d then 1 else -1, 0, now, now
+end
+function chase.nearSide(root, foe, now)
+	local diff, here = chase.sides(root, foe)
+	local side = if diff >= 0 then 1 else -1
+	local why = "the shorter way"
+	if math.abs(diff) > CFG.aroundFlat then side, why = -(foe.pick or (if math.random() < 0.5 then 1 else -1)), "the other side this time" end          -- right in front of them: left and right in turns
+	-- somebody else stands there, or a wall was there a moment ago
+	local at = foe.root.Position
+	for _, s in ipairs({ side, -side }) do
+		local free = not (foe.wall == s and now - (foe.wallAt or -9) < 4)
+		local turn = here + s * 1.2
+		local spot = Vector3.new(at.X + math.cos(turn) * CFG.backNear, at.Y, at.Z + math.sin(turn) * CFG.backNear)
+		for _, other in ipairs(foes) do if other ~= foe and other.root and other.react and (other.root.Position - spot).Magnitude < 4 then free = false end end
+		if free then if s ~= side then why = "that side is free" end side = s break end
+	end
+	foe.pick, foe.lean = side, 0
+	if side == 1 then stats.pickedLeft = (stats.pickedLeft or 0) + 1 else stats.pickedRight = (stats.pickedRight or 0) + 1 end
+	log(string.format("AROUND %s, %s: %s, %.0f degrees to go", short(foe.name), if side == 1 then "one way" else "the other way", why, math.abs(diff)))
+end
+-- YOUR HANDS FIRST: you press A, D or S yourself = the script takes its own walking back, and stays out for a moment after you let go. W alone still gets help
+function chase.yoursNow(now)
+	if chase.yoursSeen ~= now then
+		chase.yoursSeen = now
+		for _, key in ipairs({ 0x41, 0x44, 0x53 }) do
+			if iskeypressed(key) and not chase.keys[key] and not held[key] and now - (chase.let[key] or -9) > 0.1 then chase.mineAt = now if key == 0x53 then chase.sKeyAt = now end end
+		end
+	end
+	return now - (chase.mineAt or -9) < CFG.yoursFor
+end
+-- around somebody, A and D say which way round (chase.mySide), only S takes you away. In a real fight every tap of A or D had stopped the way to
+-- their back for half a second: 4 runs around them in four minutes (2026-12-24)
+function chase.yoursAway(now)
+	local yours = chase.yoursNow(now)
+	if not (CFG.xAround and CFG.backside and ismouse1pressed()) then return yours end
+	return now - (chase.sKeyAt or -9) < CFG.yoursFor
+end
+function chase.flank(root, now, danger)
+	if chase.yoursAway(now) and not trip then if chase.turn then chase.turn = nil chase.release() end return false end
+	local f = chase.turn
+	local has = mine.has
+	local foe
+	local keep = CFG.xAround and f ~= nil and f.foe.root ~= nil and now - f.seen < CFG.aroundHold
+	if CFG.xAround and danger then danger = chase.dodgeOnly(now) end          -- F works while you walk: only what has to be dodged stops you
+	if keep and ismouse1pressed() and (has.Stun or has.Hit or has.Parried or has.PauseCharacter) and on and armed then return true end          -- your feet are held for a moment: goes on right after
+	if CFG.backside and on and armed and (not danger or (CFG.xOpen and f and now - f.seen < CFG.backHold)) and ismouse1pressed() and not chase.leap and not trip and not chase.using and not _G.limbBusy and isrbxactive() and not _G.dsMenu and not (iskeypressed(0x53) and not (CFG.xAround and chase.keys[0x53]))
+		and not (has.Stun or has.Hit or has.Parried or has.PauseCharacter or has.isDashing) and (CFG.xAround or not (tries > 0 and not blockSince)) and (chase.locked(root) or now - (chase.lockAt or -9) < (if keep then CFG.aroundHold else 0.25)) then
+		foe = if f and f.foe.root and f.foe.dist < CFG.backFar + 2 and now - f.seen < (if CFG.xOpen then CFG.backHold else 0.25) then f.foe else chase.meant(root, now)
+		if foe and not chase.counts(foe, now) then foe = nil end
+		if not foe or foe.dist > CFG.backFar then foe = chase.prey(root, now) end
+		if foe and (foe.dist > CFG.backFar or math.abs(foe.root.Position.Y - root.Position.Y) > 7) then foe = nil end
+		-- your own sideways and backward keys go first
+		if CFG.xAround and foe then chase.mySide(root, foe, now)
+		elseif foe and ((iskeypressed(0x41) and not chase.keys[0x41]) or (iskeypressed(0x44) and not chase.keys[0x44])) then foe = nil end
+	end
+	local why = foe and chase.openBack(foe, now)
+	if CFG.xStick and foe then
+		local away, _, far = chase.leaving(foe)
+		if chase.backing(foe, away, far, now) and foe.gapV > 3 and far > CFG.backNear + 1.5 then why = nil if f and f.foe == foe then f.seen = -9 end end
+	end
+	if CFG.xSmart and foe then
+		if foe.has.Blocking then foe.guardedAt = now end
+		local free = chase.helpless(foe, now)
+		if free then
+			why = nil
+			if f and f.foe == foe then f.seen = -9 f.why = free .. ", from the front" stats.fronts = (stats.fronts or 0) + 1 end
+		elseif why == "nothing coming" and not CFG.xAround and now - (foe.guardedAt or -9) > CFG.smartKeep then why = nil if f and f.foe == foe then f.seen = -9 end end          -- they don't guard at all: no reason to walk around them
+	end
+	if CFG.xAngle and foe and not why and now < (foe.angleTill or -9) and not chase.helpless(foe, now) and not foe.has.UsingSkill and chase.leaving(foe) < 5 then why = "stuck" end
+	if CFG.xAround and foe and not why and keep and f.foe == foe and not chase.helpless(foe, now) and chase.leaving(foe) < 6 then why = f.why end
+	if why and f and f.foe == foe then f.seen = now end
+	if danger then why = nil end
+	if CFG.xOpen and not why and f and foe and chase.leaving(foe) > 5 then f.seen = -9 end          -- they walk away: after them at once
+	if not foe or not (why or (f and now - f.seen < (if CFG.xOpen then CFG.backHold else 0.12))) then
+		if f then
+			chase.turn = nil
+			if f.left <= 70 and f.steps > 0 and f.left < f.from - 10 then stats.gotBehind = (stats.gotBehind or 0) + 1 end
+			log(string.format("BEHIND %s: %.0f to %.0f degrees from their back in %.2f s, %d steps, %.1f studs away (they were %s)", short(f.foe.name), f.from, f.left, now - f.at, f.steps, f.dist, f.why))
+		end
+		return false
+	end
+	if CFG.xAround and (not f or f.foe ~= foe) and now - (foe.choseAt or -9) > 0.6 then foe.choseAt = now chase.nearSide(root, foe, now)
+	elseif CFG.xSmart and not CFG.xAround and (not f or f.foe ~= foe) and now - (foe.choseAt or -9) > 1.2 then foe.choseAt = now chase.choose(foe, now) end
+	local goal, left, dist, face = chase.around(root, foe, CFG.backNear)
+	if not goal then return false end
+	if not f or f.foe ~= foe then
+		if left < CFG.backWide + 15 then return false end          -- behind them already
+		f = { foe = foe, at = now, seen = now, from = left, left = left, steps = 0, size = 0, dist = dist, why = why } chase.turn = f
+		stats.backs = (stats.backs or 0) + 1
+	end
+	f.left, f.dist = left, dist
+	if left < CFG.backWide and dist < CFG.backNear + 1.5 and chase.leaving(foe) < 6 then return true end
+	-- your feet don't get anywhere: a wall. Once the other way round, then not at all
+	if not f.was or now - f.wasAt > 0.22 then
+		if f.was and (root.Position - f.was).Magnitude < 0.5 then f.flips = (f.flips or 0) + 1 foe.side = -(foe.side or 1) foe.sideAt = now if CFG.xSmart and foe.pick then foe.wall, foe.wallAt = foe.pick, now foe.pick = -foe.pick end end
+		f.was, f.wasAt = root.Position, now
+	end
+	if (f.flips or 0) >= 2 then return false end
+	local way = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
+	if way.Magnitude < 0.3 then return true end
+	chase.minds, chase.mindsAt = foe, now
+	-- the whole curve still ahead decides the speed: quick at first, soft at the end, plus their own speed
+	local arc = math.rad(math.max(left - CFG.backWide * 0.5, 0)) * CFG.backNear + math.max(dist - CFG.backNear, 0)
+	local v = foe.root.AssemblyLinearVelocity
+	chase.huntAt, chase.flankAt = now, now
+	chase.hurry(CFG.backBy * math.min(if mySwing then CFG.backSwing else CFG.backMost, math.clamp(arc * 8, 10, CFG.backMost) + math.max(v.X * way.X + v.Z * way.Z, 0) / math.max(way.Magnitude, 0.1) * 0.9) * (if not CFG.xWalk or chase.leaving(foe) > 6 then 1 else CFG.stroll + (1 - CFG.stroll) * math.clamp((dist - 7) / 3, 0, 1)), now)
+	if now - (foe.ranAt or -9) > 2 then chase.softAt = now end          -- a runner you just hit stands still for a moment and is off again: not soft
+	chase.steer(root, way.Unit, now)
+	f.steps += 1
+	return true
+end
+function chase.struck(root, now)
+	local best
+	if mySwing and mySwing.trigger and not mySwing.cancelled then chase.swungAt = mySwing.trigger end
+	for _, foe in ipairs(foes) do
+		-- hit by your own swing: it began at that moment, in your reach and in front of you
+		if (foe.react or not CFG.xList) and foe.has.Hit and foe.root then
+			if not foe.hadHit and now - (chase.swungAt or -9) < 0.65 and foe.dist < kit.reach + 5 and root.CFrame.LookVector:Dot((foe.root.Position - root.Position).Unit) > 0.3 then foe.mineTill = now + 1.5 end
+			foe.hadHit = true
+			if now < (foe.mineTill or -9) then foe.struckAt = now end
+		else foe.hadHit = false end
+		if foe.root and now - (foe.struckAt or -9) < 0.7 and (not best or foe.dist < best.dist) then best = foe end
+	end
+	return best
+end
+function chase.finishTurn(root, now)
+	local foe = chase.minds
+	if not foe then return end
+	if now - chase.mindsAt > 0.9 or not foe.root or foe.dist > 26 or not on or not armed or chase.leap or trip or _G.limbBusy or _G.dsMenu or not isrbxactive() or not ismouse1pressed() then chase.minds = nil return end
+	chase.view(root, foe.root.Position, now)
+	if now - chase.mindsAt > 0.05 then
+		local to = foe.root.Position - root.Position
+		if math.abs(chase.apart(chase.yaw(to), chase.yaw(workspace.CurrentCamera.CFrame.LookVector))) < 12 then chase.minds = nil end
+	end
+end
+function chase.pushUp(root, now, danger, best)
+	if not CFG.pushUp or danger or not on or not armed or not best or not ismouse1pressed() or chase.leap or trip or chase.using or _G.limbBusy or not isrbxactive() or _G.dsMenu or iskeypressed(0x53) then chase.stepFrom = nil return end
+	local has = mine.has
+	if has.Stun or has.Hit or has.Parried or has.PauseCharacter or has.Blocking then return end
+	local to = best.root.Position - root.Position
+	local flat = Vector3.new(to.X, 0, to.Z)
+	local dist = flat.Magnitude
+	if dist <= (if chase.stepFrom then CFG.runStop else CFG.runAgain) or dist > 24 or math.abs(to.Y) > 7 then chase.stepFrom = nil return end
+	local way = flat.Unit
+	if not chase.stepFrom then chase.stepFrom = root.Position stats.pushUps = (stats.pushUps or 0) + 1 log(string.format("PUSHED UP on %s from %.1f studs", short(best.name), dist)) end
+	chase.hurry(chase.closing(best, way, dist - CFG.runStop), now)
+	-- a little to the side that leads to their back
+	if CFG.backside and dist < 14 and chase.locked(root) and not (CFG.xSmart and chase.helpless(best, now)) then
+		local goal, left = chase.around(root, best, CFG.backNear + 0.6)
+		chase.minds, chase.mindsAt = best, now
+		if goal and left > CFG.backWide then
+			local curve = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
+			if curve.Magnitude > 0.5 then way = curve.Unit end
+		end
+	end
+	chase.steer(root, way, now)
+end
+-- who you are after: the one you began with while they are around, else the nearest, and rather the one you look at
+function chase.prey(root, now)
+	local best, score
+	local look = workspace.CurrentCamera.CFrame.LookVector
+	for _, foe in ipairs(foes) do
+		if foe.root and foe.dist < (if foe == chase.quarry then CFG.huntFar + 14 else CFG.huntFar) * CFG.followBy and (foe.react or (not CFG.xList and now < (foe.mineTill or -9))) then
+			if not foe.human then foe.human = foe.model:FindFirstChild("Humanoid") end
+			if not foe.human or foe.human.Health > 0 then
+				local to = foe.root.Position - root.Position
+				local s = foe.dist * (1.6 - 0.6 * look:Dot(to.Unit)) - (if foe == chase.quarry then 8 else 0) + chase.second(foe)
+				if not score or s < score then best, score = foe, s end
+			end
+		end
+	end
+	return best
+end
+function chase.huntEnd(now, why)
+	local h = chase.hunted
+	chase.hunted = nil
+	if h and now - h.at > 0.25 then log(string.format("HUNT %s: %.1f to %.1f studs in %.2f s, nearest %.1f, they ran up to %.0f, you up to %.0f studs/s  (%s)", short(h.foe.name), h.from, h.dist, now - h.at, h.near, h.they, h.you, why)) end
+end
+-- are they getting away? Their own steps and the distance itself, smoothed over about a tenth of a second
+function chase.backing(foe, away, dist, now)
+	local dt = now - (foe.gapAt or -9)
+	if dt > 0.4 then foe.gapV, foe.gapAt, foe.gapD = math.clamp(away, -30, 60), now, dist
+	elseif dt > 0.004 then
+		foe.gapV += (math.clamp(away, -30, 60) - foe.gapV) * (1 - math.exp(-dt / 0.07))
+		foe.gapAt, foe.gapD = now, dist
+	end
+	if foe.gapV > CFG.stickFrom then foe.backedAt = now end
+	return now - (foe.backedAt or -9) < CFG.stickHold
+end
+-- an attack that a parry answers doesn't have to stop your feet. One that needs a dodge does
+function chase.mayFollow(now)
+	if not CFG.xStick or blockSince or not chase.threats then return false end
+	for _, x in ipairs(chase.threats) do if not x.parryable or x.dash or x.foe.dist < 5 then return false end end
+	return true
+end
+-- did you just lose a limb? the reason, or nil
+function chase.limbs(now)
+	local me = mine.model
+	if not me then return nil end
+	local w = chase.limbSet
+	if not w or w.of ~= me.Address or (#w.parts < 4 and now - w.at > 1) then
+		w = { of = me.Address, at = now, parts = {}, lost = w and w.of == me.Address and w.lost or nil }
+		for _, n in ipairs({ "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg" }) do
+			local part = me:FindFirstChild(n)
+			local health = part and part:FindFirstChild("LIMB_HEALTH")
+			if part and health then w.parts[#w.parts + 1] = { part = part, health = health, name = n } end
+		end
+		chase.limbSet = w
+	end
+	if now - (w.read or -9) < 0.04 then return nil end
+	w.read = now
+	local sign
+	local lost = tonumber(me:GetAttribute("LostLimb"))
+	if lost and w.lost and lost > w.lost then sign = string.format("LostLimb %g to %g", w.lost, lost) end
+	if lost then w.lost = lost end
+	local hidden, new = 0, nil
+	for _, l in ipairs(w.parts) do
+		local h, gone = tonumber(l.health.Value), l.part.Transparency >= 0.95
+		if h and l.was and l.was > 0 and h <= 0 then sign = sign or l.name .. " health 0" end
+		if h then l.was = h end
+		if gone then hidden += 1 if l.gone == false then new = l.name end end
+		l.gone = gone
+	end
+	if new and hidden < 3 then sign = sign or new .. " hidden" end          -- all of them at once is an invisible skill, not a cut
+	return sign
+end
+-- a limb is gone: one dash away if the game allows it, else quick steps, until there is room. Your parry keeps working meanwhile, and the hunt takes over again by itself afterwards
+function chase.retreat(root, now)
+	if not CFG.xLimb then if chase.cut then chase.cut = nil chase.release() end return false end
+	local sign = chase.limbs(now)
+	local usable = on and armed and not _G.limbBusy and not _G.dsMenu and isrbxactive()
+	if sign and usable and not (chase.cut and now - chase.cut.at < 1) then
+		local near
+		for _, foe in ipairs(foes) do if foe.react and foe.root and foe.dist < CFG.limbFar and (not near or foe.dist < near.dist) then near = foe end end          -- a big monster cuts from 34 studs away (real fight, 2026-12-23)
+		-- whoever cuts you carries Stun or PauseCharacter for a moment, it belongs to the attack: taken for helpless, 33 of 34 cuts (2026-12-24) had no escape
+		local open = near and near.has.GuardbrokenState and "guard broken"
+		log("LIMB LOST (" .. sign .. ")" .. (if not near then ", nobody close" elseif open then ", they are " .. open .. ": you stay on them" else ", away from " .. short(near.name)))
+		if near and not open then chase.cut = { at = now, foe = near, from = near.dist, goal = if near.dist < CFG.limbAway - 4 then CFG.limbAway else near.dist + CFG.limbMore } stats.limbs = (stats.limbs or 0) + 1 end
+	end
+	local c = chase.cut
+	if not c then return false end
+	local has = mine.has
+	local stuck = has.Stun or has.Hit or has.PauseCharacter
+	if not usable or chase.leap or chase.using or not c.foe.root or (c.free and now - c.free > CFG.limbFor) or (not c.free and now - c.at > CFG.limbWait) then
+		if c.steps or c.dashed then stats.escaped = (stats.escaped or 0) + 1 end
+		log(string.format("RETREAT over: %.1f to %.1f studs, %s", c.from, c.foe.dist, if c.dashed then "with a dash" elseif c.steps then "with steps" else "no chance to move"))
+		if c.steps or c.dashed then chase.release() end
+		chase.cut = nil return false
+	end
+	if stuck then return true end
+	c.free = c.free or now
+	-- your held M1 must not keep your feet or lock the dash
+	if not c.dashed then chase.hush(now) if CFG.feint and mySwing and not mySwing.cancelled and mySwing.feintable and not has.FeintCD then feintNow(now) end end
+	-- away from everybody close, the nearest counts most
+	local x, z, near = 0, 0, math.huge
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.root and foe.dist < c.goal + 4 then
+			local d = root.Position - foe.root.Position
+			local far = math.max(math.sqrt(d.X * d.X + d.Z * d.Z), 0.5)
+			x += d.X / (far * far) z += d.Z / (far * far) near = math.min(near, foe.dist)
+		end
+	end
+	if near >= c.goal or x * x + z * z < 1e-6 then
+		if near >= c.goal then c.free = -9 end
+		return false
+	end
+	if CFG.dash and not c.dashed and now >= noDashUntil and now - lastDash >= CFG.dashCooldown and not has.isDashing and not has.Blocking and not has.NoDash and not has.Disabled and not parrying(now) and not mySwing then
+		c.dashed, lastDash, dashChecked = true, now, false
+		stats.dash += 1
+		dodge(c.foe, now, now)
+		trip = nil          -- no way back in: the distance is the point
+		return true
+	end
+	if now - lastDash < 0.3 then return true end
+	if iskeypressed(0x57) and not chase.keys[0x57] then return false end          -- you hold W yourself: your decision
+	local way = Vector3.new(x, 0, z).Unit
+	-- a wall: along it instead
+	if not c.was or now - c.wasAt > 0.2 then
+		if c.was and c.steps and (root.Position - c.was).Magnitude < 0.6 then c.turn = (c.turn or 0) + (if (c.turn or 0) == 0 then 1.2 else -2.4) end
+		c.was, c.wasAt = root.Position, now
+	end
+	if c.turn then local a, b = math.cos(c.turn), math.sin(c.turn) way = Vector3.new(way.X * a - way.Z * b, 0, way.X * b + way.Z * a) end
+	c.steps = (c.steps or 0) + 1
+	chase.huntAt = now
+	chase.hurry(CFG.limbPace, now)
+	chase.steer(root, way, now)
+	return true
+end
+-- a block or a parry, theirs or yours, and nobody was hurt
+function chase.traded(name, now)
+	if not CFG.xAngle then return end
+	for _, foe in ipairs(foes) do
+		if foe.name == name and foe.root then
+			if now - (foe.tradeAt or -9) > CFG.tradeFor / 2 then foe.trades = 0 end
+			foe.trades, foe.tradeAt = (foe.trades or 0) + 1, now
+			if foe.trades < CFG.tradeMany or now < (foe.angleTill or -9) or foe.dist > CFG.backFar then return end
+			-- where you stand now, seen from their back; then one of the other places
+			local d, look = mine.root.Position - foe.root.Position, foe.root.CFrame.LookVector
+			local here = math.deg((math.atan2(d.Z, d.X) - math.atan2(-look.Z, -look.X) + math.pi) % (2 * math.pi) - math.pi)
+			local able = {}
+			for _, spot in ipairs({ 0, CFG.angleSide, -CFG.angleSide }) do
+				if spot ~= foe.angle and math.abs(chase.apart(spot, here)) > 40 then able[#able + 1] = spot end
+			end
+			if #able == 0 then return end
+			foe.angle = able[math.random(#able)]
+			foe.trades, foe.angles = 0, (foe.angles or 0) + 1
+			foe.angleTill, foe.outTill = now + CFG.angleFor, if foe.angles % 2 == 0 then now + CFG.angleOut else nil
+			foe.pick, foe.lean, foe.choseAt = nil, 0, now + CFG.angleFor
+			chase.turn = nil
+			stats.angles = (stats.angles or 0) + 1
+			log(string.format("STUCK with %s, no damage in %d exchanges: %snow from %s", short(name), CFG.tradeMany, if foe.outTill then "a step out, " else "", if foe.angle == 0 then "behind" elseif foe.angle > 0 then "one side" else "the other side"))
+			return
+		end
+	end
+end
+function chase.settled(name) for _, foe in ipairs(foes) do if not name or foe.name == name then foe.trades = 0 end end end
+-- the short step out before the new angle
+function chase.stepOut(root, now)
+	if not CFG.xAngle or not on or not armed or not ismouse1pressed() or chase.leap or chase.using or trip or _G.limbBusy or _G.dsMenu or not isrbxactive() then return false end
+	local has = mine.has
+	if has.Stun or has.Hit or has.PauseCharacter or has.isDashing then return false end
+	for _, foe in ipairs(foes) do
+		if foe.outTill and foe.root and now < foe.outTill and foe.dist < 9 and not chase.helpless(foe, now) then
+			if iskeypressed(0x57) and not chase.keys[0x57] then return false end
+			local d = root.Position - foe.root.Position
+			local flat = Vector3.new(d.X, 0, d.Z)
+			if flat.Magnitude < 0.3 then return false end
+			-- outwards and already round to the new side
+			local turn = 0.7 * (if foe.angle > 0 then 1 elseif foe.angle < 0 then -1 else (foe.side or 1))
+			local u, a, b = flat.Unit, math.cos(turn), math.sin(turn)
+			chase.huntAt = now
+			chase.hurry(CFG.paceFight, now)
+			chase.steer(root, Vector3.new(u.X * a - u.Z * b, 0, u.X * b + u.Z * a), now)
+			return true
+		end
+	end
+	return false
+end
+function chase.backOff(root, now)
+	if not CFG.xDodge or not on or not armed or not ismouse1pressed() and not CFG.dash or chase.leap or chase.using or trip or _G.limbBusy or _G.dsMenu or not isrbxactive() then return false end
+	local has = mine.has
+	if has.Stun or has.Hit or has.PauseCharacter or has.isDashing or not has.Blocking then return false end
+	if (iskeypressed(0x57) and not chase.keys[0x57]) then return false end
+	for _, foe in ipairs(foes) do
+		if foe.react and foe.root and chase.baited(foe, now) and now - foe.baitAt < 0.9 and foe.dist < CFG.awayTo and not (foe.has.Stun or foe.has.Parried) then
+			local d = root.Position - foe.root.Position
+			local flat = Vector3.new(d.X, 0, d.Z)
+			if flat.Magnitude < 0.3 then return false end
+			if not foe.awayLog or now - foe.awayLog > 1.5 then foe.awayLog = now stats.stepped = (stats.stepped or 0) + 1 log(string.format("STEPS BACK from %s after the feint, %.1f studs away", short(foe.name), foe.dist)) end
+			chase.huntAt = now
+			chase.hurry(CFG.awayPace, now)
+			chase.steer(root, flat.Unit, now)
+			return true
+		end
+	end
+	return false
+end
+function chase.hunt(root, now, danger)
+	if chase.yoursNow(now) then if chase.hunted then chase.huntEnd(now, "you steer") chase.release() end return end
+	if danger and chase.mayFollow(now) then danger = false end
+	local has = mine.has
+	local why = if not CFG.chase or not on or not armed or _G.limbBusy or _G.dsMenu or not isrbxactive() then "off" elseif not ismouse1pressed() then "you let go" elseif danger then "an attack comes" elseif chase.leap or chase.using then "your skill" elseif trip or dodging(now) then "a dodge"
+		elseif has.Stun or has.Hit or has.Parried or has.PauseCharacter or has.NoRotate or has.Blocking then "stunned or guarding" else nil
+	local foe = if not why then chase.prey(root, now) else nil
+	if why ~= "stunned or guarding" and why ~= "an attack comes" then chase.quarry = foe end
+	if not foe then if chase.hunted then chase.huntEnd(now, why or "nobody left") end return end
+	local away, way, dist = chase.leaving(foe)
+	if not way or math.abs(foe.root.Position.Y - root.Position.Y) > 14 then chase.huntEnd(now, "not on your level") return end
+	-- your own keys decide: they lead away from them = no hunt. Towards them, they get the speed and the missing sideways key
+	local function own(key) return if iskeypressed(key) and not chase.keys[key] then 1 else 0 end
+	local f, r = own(0x57) - own(0x53), own(0x44) - own(0x41)
+	local yours = f ~= 0 or r ~= 0
+	if yours then
+		local view = workspace.CurrentCamera.CFrame.LookVector
+		local ahead = Vector3.new(view.X, 0, view.Z)
+		if ahead.Magnitude < 0.05 then return end
+		ahead = ahead.Unit
+		if (ahead * f + Vector3.new(-ahead.Z, 0, ahead.X) * r).Unit:Dot(way) < 0.25 then chase.huntEnd(now, "you went elsewhere") return end
+	end
+	local runs = away > 6
+	local stick = CFG.xStick and chase.backing(foe, away, dist, now)
+	if stick then
+		if dist <= (if chase.hunted then (if foe.gapV > CFG.stickFrom then 2.5 else CFG.stickEnd) else CFG.stickStart) then if CFG.xFree and foe.gapV > CFG.stickFrom then chase.huntAt, chase.gentleAt = now, now chase.hurry(math.max(foe.gapV - 1, 11), now) end return end          -- on them: the chase stays alive, so nothing starts from zero
+	elseif dist <= (if runs then CFG.huntStop elseif chase.hunted then CFG.chaseNear else CFG.chaseAgain) then if not runs then chase.huntEnd(now, "reached") end return end
+	local h = chase.hunted
+	if not h or h.foe ~= foe then
+		chase.huntEnd(now, "somebody else")
+		h = { foe = foe, at = now, from = dist, near = dist, they = 0, you = 0 } chase.hunted = h
+		stats.hunts = (stats.hunts or 0) + 1
+	end
+	local v = root.AssemblyLinearVelocity
+	h.dist, h.near, h.they, h.you = dist, math.min(h.near, dist), math.max(h.they, if away < 60 then away else 0), math.max(h.you, math.min(v.X * way.X + v.Z * way.Z, 99))
+	-- cuts the corner: towards where they will be when you get there
+	local on_ = foe.root.AssemblyLinearVelocity
+	local ahead = Vector3.new(on_.X, 0, on_.Z) * math.min(dist / CFG.huntMost, 0.35)
+	if ahead.Magnitude > dist * 0.7 then ahead = ahead.Unit * dist * 0.7 end
+	local goal = way * dist + ahead
+	if goal.Magnitude > 1 then way = goal.Unit end
+	chase.huntAt = now
+	if CFG.xStick then chase.theirs, chase.theirsAt = math.clamp(math.max(foe.gapV or 0, 0), 0, 28), now end
+	if stick then chase.gentleAt = now chase.hurry(math.max(foe.gapV, 0) + math.clamp((dist - CFG.stickEnd) * 6, -8, 26), now)          -- their speed plus what is missing: it fades into theirs instead of stopping
+	else chase.hurry(math.max(away, 0) + math.clamp((dist - CFG.huntStop) * 6, 2, 26), now) end
+	-- the sprint, like you would
+	chase.runAt = now
+	if CFG.xFree and chase.keys[CFG.keyRun] and not chase.sprints(mine.model) and not mySwing and now - lastBusy > 0.12 and now - (chase.againAt or -9) > 0.7 then
+		chase.againAt = now
+		keyrelease(CFG.keyRun) chase.keys[CFG.keyRun] = nil chase.let[CFG.keyRun] = now
+		return
+	end
+	if dist > (if CFG.xStick then (if (foe.gapV or 0) > 9 then 4.5 else 5.6) else 11) and not iskeypressed(CFG.keyRun) then keypress(CFG.keyRun) chase.keys[CFG.keyRun] = true
+	elseif dist < (if CFG.xStick then 4.2 else 8) and not (runs and (not CFG.xStick or (foe.gapV or 0) > 7)) and chase.keys[CFG.keyRun] then keyrelease(CFG.keyRun) chase.keys[CFG.keyRun] = nil chase.let[CFG.keyRun] = now end
+	-- a swing is on its way: your view follows softly, so that it hits
+	if mySwing and dist < 13 then chase.minds, chase.mindsAt = foe, now end
+	chase.steer(root, way, now)
+end
+function chase.lungeEnd(why)
+	local l = chase.leap
+	if not l then return end
+	chase.leap = nil
+	l.tag = chase.back(l.tag)
+	chase.release()
+	stats.lunged = (stats.lunged or 0) + 1 
+	log(string.format("LUNGE %s at %s: %.1f to %.1f studs in %.2f s, top %.0f studs/s%s  (%s)", l.name, short(l.foe.name), l.from, l.dist, tick() - l.at, l.top, string.format(", %.0f to %.0f degrees off their back, feet held %.2f s, %d turns, reached them %s, closest %.1f", l.first or -1, l.off or -1, l.pinned or 0, l.turns, if l.there then string.format("after %.2f s", l.there) else "never", l.near), why))
+end
+-- who you mean: the one you already fight, then who you look at, then who is close. Never someone who is down
+function chase.meant(root, now)
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local ahead = Vector3.new(view.X, 0, view.Z)
+	if ahead.Magnitude < 0.2 then ahead = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z) end          -- the camera looks straight down
+	if ahead.Magnitude < 0.05 then return nil end
+	ahead = ahead.Unit
+	local best, score
+	for _, foe in ipairs(foes) do
+		local to = (foe.react or not CFG.xList) and foe.root and foe.root.Position - root.Position
+		local flat = to and Vector3.new(to.X, 0, to.Z)
+		local dist = flat and flat.Magnitude or 99
+		if dist <= CFG.lungeFar and math.abs(to.Y) < 10 then
+			local health = chase.health(foe)
+			if not health or health > 0 then
+				local dot = if dist > 0.5 then ahead:Dot(flat.Unit) else 1
+				local fought = now - (foe.struckAt or -9) < 4 or (strike and strike.foe == foe) or (foe.react and foe == chase.foe)
+				local s = dist * 0.5 + (1 - dot) * 25 - (if fought then 4 else 0) + chase.second(foe) * 0.5
+				if CFG.xOpen and dist < 14 then s += if foe.has.Blocking then 2 elseif foe.has.Stun or foe.has.Parried or foe.has.PauseCharacter or foe.has.GuardbrokenState then -3 else 0 end          -- rather the one who is open
+				if dot > (if fought then -0.2 elseif not foe.react then 0.75 elseif dist < 9 then 0.1 else 0.5) and (not score or s < score) then best, score = foe, s end
+			end
+		end
+	end
+	return best
+end
+function chase.lungeStart(name, now)
+	local hits, root = CFG.lunges[name or ""], mine.root
+	if not CFG.skillLunge or not hits or not root or chase.leap or iskeypressed(0x53) then return end          -- walking backwards: you want away
+	local foe = chase.meant(root, now)
+	if not foe then log("LUNGE " .. name .. ": nobody within " .. CFG.lungeFar .. " studs where you look") return end
+	local to = foe.root.Position - root.Position
+	local dist = Vector3.new(to.X, 0, to.Z).Magnitude
+	chase.leap = { name = name, foe = foe, at = now, till = now + (CFG.lungeStay[name] or hits + 0.3), from = dist, dist = dist, near = dist, top = 0, keys = {}, pushes = 0, turns = 0, pushAt = -9, hit = mine.has.Hit, parried = mine.has.Parried }
+end
+-- where to stand for this skill: looks at the spots all around them and takes the best one your feet really reach before the hit. Returns the next point on the way and degrees still to go
+function chase.opening(root, l, now)
+	local foe, at, near = l.foe, root.Position, CFG.lungeStop
+	local v, look = foe.root.AssemblyLinearVelocity, foe.root.CFrame.LookVector
+	local lead = Vector3.new(v.X, 0, v.Z) * math.clamp(l.dist / 40, 0.04, 0.2)
+	if lead.Magnitude > 4 then lead = lead.Unit * 4 end
+	local spot = foe.root.Position + lead
+	local from = Vector3.new(at.X - spot.X, 0, at.Z - spot.Z)
+	if from.Magnitude < 0.3 or math.abs(look.X) + math.abs(look.Z) < 0.1 then return nil end
+	local here, back = math.deg(math.atan2(from.Z, from.X)), math.deg(math.atan2(-look.Z, -look.X))
+	local gone, left = now - l.at, l.till - now
+	for _, t in ipairs(CFG.skillHits[l.name] or { CFG.lunges[l.name] }) do if t > gone + 0.02 then left = t - gone break end end
+	-- first up to them, what is left of the time goes into the curve
+	local round = math.deg(math.max(left * CFG.skillPace - math.max(from.Magnitude - near - 1.5, 0), 0) / near)
+	local off = chase.apart(back, here)
+	l.off = math.abs(off)
+	local best, score
+	for i = -6, 6 do
+		local d = i * 30
+		if math.abs(d - off) < 15 then d = off end          -- exactly their back
+		local got = math.clamp(d, -round, round)
+		local a = math.abs(chase.apart(back, here + got))
+		local s = 0.71 - 0.38 * math.clamp((a - 30) / 120, 0, 1)
+		if foe.has.Blocking then s = 0.3 + (s - 0.33) * 0.4 end
+		s -= math.abs(d) * 0.0004
+		local side = if d > 0 then 1 elseif d < 0 then -1 else 0
+		if side ~= 0 and side == l.bad then s -= 0.6 end          -- a wall was there
+		if side ~= 0 and side == l.side then s += 0.06 end          -- no dithering between left and right
+		local r = math.rad(here + got)
+		local x, z = spot.X + math.cos(r) * near, spot.Z + math.sin(r) * near
+		for _, other in ipairs(foes) do
+			if other ~= foe and other.root and (chase.health(other) or 1) > 0 then
+				local ox, oz = other.root.Position.X - x, other.root.Position.Z - z
+				if ox * ox + oz * oz < 25 then s -= 0.2 end          -- not into the arms of the next one
+			end
+		end
+		if not score or s > score then best, score = d, s end
+	end
+	if math.abs(best) > 12 then l.side = if best > 0 then 1 else -1 end
+	local r = math.rad(here + math.clamp(best, -CFG.skillArc, CFG.skillArc))
+	return Vector3.new(spot.X + math.cos(r) * near, at.Y, spot.Z + math.sin(r) * near), best
+end
+function chase.lungeGo(now)
+	local l, root = chase.leap, mine.root
+	if not l then return end
+	if not chase.using or not root then return chase.lungeEnd("skill over") end
+	if (mine.has.Hit and not l.hit) or (mine.has.Parried and not l.parried) then return chase.lungeEnd("stopped") end          -- a skill stuns yourself: that one is no reason
+	if not isrbxactive() or _G.dsMenu or not CFG.skillLunge or iskeypressed(0x53) then return chase.lungeEnd("yours") end
+	if now >= l.till then return chase.lungeEnd("the last hit is out") end
+	local seen = l.foe.root and chase.view(root, l.foe.root.Position, now)
+	local health = chase.health(l.foe)
+	if health and health <= 0 then return chase.lungeEnd("they are down") end
+	local at, speed = root.Position, l.foe.root.AssemblyLinearVelocity
+	local to = l.foe.root.Position - at
+	l.dist = Vector3.new(to.X, 0, to.Z).Magnitude
+	l.near = math.min(l.near, l.dist)
+	if l.dist < CFG.lungeStop + 1 and not l.there then l.there = now - l.at end
+	if l.dist > CFG.lungeFar + 6 or math.abs(to.Y) > 14 then return chase.lungeEnd("they left") end
+	local flat = Vector3.new(to.X, 0, to.Z)
+	if flat.Magnitude < 0.3 then chase.release() return end
+	local way, dist = flat.Unit, flat.Magnitude
+	local mineV = root.AssemblyLinearVelocity
+	l.top = math.max(l.top, math.min(mineV.X * way.X + mineV.Z * way.Z, 99))
+	local dt = math.clamp(now - (l.step or now), 0, 0.05)
+	l.step = now
+	-- keeps a fighting distance like you would: sets off once they are clearly out of it, and slows down before it gets there
+	l.going = dist > (if l.going or not l.there then CFG.lungeStop + 0.3 else CFG.lungeStop + 2.2)
+	-- the way: around them to the opening instead of into their front. Only while you really look at them, else the hit goes past
+	local toward, body = way, root.CFrame.LookVector
+	local rest = dist - CFG.lungeStop
+	local goal, turn = nil, 0
+	if CFG.xOpen and CFG.backside and body.X * way.X + body.Z * way.Z > math.cos(math.rad(CFG.skillOff)) * math.sqrt(body.X * body.X + body.Z * body.Z) then goal, turn = chase.opening(root, l, now) end
+	l.first = l.first or l.off
+	l.circling = goal ~= nil and l.bad ~= 0 and math.abs(turn) > (if l.circling then CFG.openWide * 0.4 else CFG.openWide)
+	if l.circling then
+		local go = Vector3.new(goal.X - at.X, 0, goal.Z - at.Z)
+		if go.Magnitude > 0.3 then
+			way = go.Unit
+			rest = math.rad(math.abs(turn)) * CFG.lungeStop + math.max(rest, 0)
+			l.going = true
+		else l.circling = false end
+	end
+	local real = mineV.X * way.X + mineV.Z * way.Z
+	if not l.held and (real > 9 or (l.free and not l.going)) then l.free = now end          -- leftover walking speed is not free feet: it runs out after 0.1 s
+	if mine.has.PauseCharacter or (l.going and now - l.at > 0.035 and now - (l.free or -9) > 0.1) then l.held = true end
+	local pinned = l.held == true
+	if pinned then l.pinned = (l.pinned or 0) + dt end
+	local fast = if l.going then math.min(chase.closing(l.foe, way, rest), CFG.paceMost) else 0
+	local round = l.circling and dist < CFG.lungeStop + 3
+	local cap = if round then CFG.skillRound + math.max(speed.X * way.X + speed.Z * way.Z, 0) else 99          -- softly around them, so your view stays on them
+	fast = math.min(fast, cap)
+	if l.going then chase.hurry(fast, now) chase.steer(root, way, now) l.pushes += 1 else chase.release() end
+	-- the game holds your feet in this part of the skill: the same speed as a push, swelling and fading, never a jump
+	if pinned and fast > 0 then fast = math.min(CFG.skillMost, math.max(fast, rest * 7), cap) end
+	l.v = if fast > (l.v or 0) then math.min(fast, (l.v or 0) + 280 * dt) else math.max(fast, (l.v or 0) - 220 * dt)
+	if pinned and l.v > 2 and now - l.pushAt > 0.02 then
+		l.pushAt = now
+		root.AssemblyLinearVelocity = Vector3.new(way.X * l.v * 1.35, mineV.Y, way.Z * l.v * 1.35)
+	end
+	if l.going and now - l.at > 0.3 then
+		if not l.was or now - l.wasAt > 0.3 then
+			if l.was and (at - l.was).Magnitude < 0.5 then
+				if not l.circling then return chase.lungeEnd("something in the way") end
+				l.bad = if l.bad then 0 else l.side          -- a wall on that side: the other one, then straight
+				l.side = nil
+			end
+			l.was, l.wasAt = at, now
+		end
+	else l.was = nil end
+	way = toward
+	-- free camera: turns you to them over a few pictures
+	local look = root.CFrame.LookVector
+	if not seen and pinned and look.X * way.X + look.Z * way.Z < 0.8 and now - (l.turnAt or -9) > 0.05 then
+		l.turnAt = now
+		l.turns += 1
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		local mid = flatLook + way * 0.6
+		if mid.Magnitude < 0.45 then mid = flatLook + Vector3.new(-look.Z, 0, look.X) * 0.6 end
+		root.CFrame = CFrame.lookAt(at, at + mid.Unit)
+	end
+end
+-- returns "running" (hands off everything) or "wanted" (your key was pressed: no clicks and no feints, but the defense goes on)
+function chase.skill(now, danger)
+	local has, w = mine.has, chase.wish
+	for _, key in ipairs(chase.slots) do
+		local down = iskeypressed(key)
+		if down and not chase.was[key] and not held[key] and now - (chase.sentAt or -9) > 0.2 and (chase.known[key] or chase.filled(key)) then
+			w = { key = key, at = now, last = now, sent = 1, name = chase.known[key], hands = if chase.known[key] then nil else chase.hands(), busy = mySwing ~= nil or cantSwing(now) ~= nil }
+			chase.wish = w
+			chase.makeWay(now)
+		end
+		chase.was[key] = down
+	end
+	local using = has.UsingSkill ~= nil or (has.MoveKey ~= nil and has.skillTemplate ~= nil)
+	if using and not chase.using then
+		chase.using = now
+		if feintUntil then mouse2release() feintUntil = nil end          -- it would take the skill back
+		if trip then endTrip("your skill") end
+		chase.release()
+		chase.makeWay(now)
+		chase.missed = 0
+		local name = has.skillTemplate and has.skillTemplate:GetAttribute("ToolName")
+		if w and now - w.at < CFG.skillWait + 0.4 then
+			if name and chase.known[w.key] ~= name then
+				chase.known[w.key] = name
+				local out = {}
+				for key, n in pairs(chase.known) do out[#out + 1] = "key" .. key .. "=" .. n end
+				writefile(CFG.keysFile, table.concat(out, "\n") .. "\n")
+			end
+			log(string.format("YOUR SKILL %s  %.2f after the key, pressed %d time(s)%s", tostring(name or w.name), now - w.at, w.sent, if w.busy then ", your hands were busy" else ""))
+		else log("YOUR SKILL " .. tostring(name)) end
+		chase.lungeStart(name or (w and w.name), now)
+		chase.wish, w = nil, nil
+	elseif not using and chase.using then
+		chase.lungeEnd("skill over")
+		log(string.format("your skill is over after %.2f", now - chase.using))
+		chase.using, chase.overAt = nil, now
+	end
+	if using then
+		chase.lungeGo(now)
+		return if now - chase.using < 5 then "running" else nil          -- one that stays on doesn't switch the defense off for good
+	end
+	if not w then return nil end
+	local most = if not w.name then (if w.busy then 2 else 1) elseif w.busy then 4 else 2
+	-- pressed often enough while you were free and still nothing: it is not going to start, your clicks go on
+	if now - w.at > (if w.name or w.busy then CFG.skillWait else 0.35) or (w.name and w.sent >= most and now - w.last > 0.6) then
+		if w.name and w.sent >= 2 and chase.ready(w.name) then chase.missed = (chase.missed or 0) + 1 if chase.missed >= 2 then chase.missed, chase.known[w.key] = 0, nil end end
+		if w.name then log(string.format("your skill %s did not start, pressed %d time(s)%s", w.name, w.sent, if chase.ready(w.name) then "" else ": still cooling down")) end
+		chase.wish = nil
+		return nil
+	end
+	if not w.name and w.sent >= 2 and now - w.last > 0.35 then chase.wish = nil return nil end
+	-- first the defense, then the skill
+	if CFG.skillHelp and w.sent < most and not danger and not mySwing and not cantSwing(now) and not parrying(now) and not has.skillTemplate and now - w.last > 0.22 then
+		if w.name then if not chase.ready(w.name) then chase.wish = nil return nil end          -- cooling down: your click goes on at once
+		elseif chase.hands() ~= w.hands then chase.wish = nil return nil end          -- food, a mask, your weapon: not a skill
+		if iskeypressed(w.key) then keyrelease(w.key) end
+		w.sent += 1
+		if w.sent > 1 then stats.again = (stats.again or 0) + 1 end
+		w.last, chase.sentAt = now, now
+		tap(w.key, now)
+	end
+	return "wanted"
+end
+
+-- HANDS-FREE: only movement keys, the same ones you would use, so nothing is pushed or teleported
+function chase.release()
+	for key in pairs(chase.keys) do keyrelease(key) chase.let[key] = tick() end
+	table.clear(chase.keys)
+	chase.going = false
+end
+function chase.step(root, now)
+	if chase.goalAt == now then return end          -- already on the way somewhere
+	if not CFG.chase then chase.release() return end
+	local holding = ismouse1pressed()
+	if not holding or trip or dodging(now) or mine.has.Stun or mine.has.PauseCharacter or mine.has.NoRotate then chase.release() chase.foe = if holding then chase.foe else nil return end
+	for _, key in ipairs({ 0x41, 0x44, 0x53, 0x57 }) do
+		if iskeypressed(key) and not chase.keys[key] and not held[key] and now - (chase.let[key] or -9) > 0.1 then chase.yours = now end
+	end
+	if now - chase.yours < CFG.chaseYours then chase.release() return end
+	if now - chase.looked < 0.03 then return end
+	chase.looked = now
+	-- stays with the same one while they are near, instead of running back and forth between two
+	local foe
+	for _, f in ipairs(foes) do
+		if f.react and f.dist < CFG.chaseFar * CFG.followBy and f.root then
+			if not f.human then f.human = f.model:FindFirstChild("Humanoid") end
+			if not f.human or f.human.Health > 0 then
+				if f == chase.foe and f.dist < 14 then foe = f break end
+				if not foe or f.dist < foe.dist then foe = f end
+			end
+		end
+	end
+	if foe ~= chase.foe then chase.foe = foe chase.going = false end
+	if not foe then chase.release() return end
+	local to = foe.root.Position - root.Position
+	local flat = Vector3.new(to.X, 0, to.Z)
+	local dist = flat.Magnitude
+	if dist < 0.5 or math.abs(to.Y) > 14 then chase.release() return end
+	local away = root.CFrame.LookVector:Dot(flat.Unit) < 0.35          -- a step towards them turns you around
+	if dist > CFG.chaseAgain then chase.going = true elseif dist < CFG.chaseNear then chase.going = false end
+	if not chase.going and not away then chase.release() return end
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local ahead = Vector3.new(view.X, 0, view.Z)
+	if ahead.Magnitude < 0.05 then return end
+	ahead = ahead.Unit
+	local way = flat.Unit
+	local front, side = ahead:Dot(way), Vector3.new(-ahead.Z, 0, ahead.X):Dot(way)
+	local function want(key, much)
+		if much > 0.42 and not chase.keys[key] then keypress(key) chase.keys[key] = true
+		elseif much < 0.30 and chase.keys[key] then keyrelease(key) chase.keys[key] = nil chase.let[key] = now end
+	end
+	want(0x57, front) want(0x53, -front) want(0x44, side) want(0x41, -side)
+	chase.runAt = now
+	want(CFG.keyRun, if dist > 8 then 1 elseif dist < 5.5 then 0 else 0.36)
+	if chase.going then chase.hurry(chase.closing(foe, way, dist - CFG.chaseNear + 0.5), now) end
+end
+
+-- YOUR OWN F. Called first in every step, before the script lets go of its own keys, so the two can't be mixed up
+function chase.byHand(now)
+	local down, was = iskeypressed(CFG.keyParry), chase.fDown
+	chase.fDown = down
+	if not down then chase.fHand = nil return end
+	if was or held[CFG.keyParry] or not on or not armed or _G.dsMuted or not isrbxactive() then return end
+	chase.fHand = now
+	stats.yourF = (stats.yourF or 0) + 1
+	local n = chase.soon
+	if n and n.hit < now then n = nil end
+	local fate = "counted as a parry"
+	if mySwing then fate = "in the middle of your swing, the game refuses it"
+	elseif dodging(now) then fate = "in a dodge"
+	elseif blockSince then fate = "F still on cooldown"
+	else
+		if tries == 0 then first = now table.clear(presses) chase.atPress = "your own F" end
+		tries += 1
+		last = now
+		presses[#presses + 1] = now
+		chase.handFirst = first
+	end
+	-- you want to parry somebody your switches leave out: watch them for a few seconds, the saved switch stays as it is
+	if not n and not CFG.xList then
+		local who
+		for _, foe in ipairs(foes) do if foe.dist < 14 and (not who or foe.dist < who.dist) then who = foe end end
+		if who and (not who.react or chase.asked == who.name) then
+			chase.asked, chase.askedTill, who.react = who.name, now + 6, true
+			fate = fate .. ", now watching " .. short(who.name)
+		end
+	end
+	log(string.format("YOUR F  %s  %s", if n then string.format("%.3f before %s", n.hit - now, n.what) else "nothing seen coming", fate))
+end
+-- does the game itself swing on while M1 is down? Your own setting, looked at every two seconds
+function chase.rules(now)
+	if now - (chase.rulesAt or -9) < 2 then return end
+	chase.rulesAt = now
+	if not chase.rule then
+		local folder = Store:FindFirstChild("Settings")
+		chase.rule = folder and folder:FindFirstChild("Hold M1")
+	end
+	local holds = not chase.rule or chase.rule.Value ~= false
+	if holds ~= chase.gameHolds then log("Hold M1 in the game is " .. (if holds then "on" else "off, the script swings while you hold")) end
+	chase.gameHolds = holds
+end
+
+-- 0: surely a real attack, 1: very likely a feint
+function chase.doubt(foe)
+	if foe.has.FeintCD then return 0 end          -- they can't feint again yet
+	return math.clamp((chase.trick(knowing(foe.name)) - CFG.readFrom) / (CFG.readFull - CFG.readFrom), 0, 1)
+end
+local function defend(root, now, list)
+	table.sort(list, function(a, b) return a.hit < b.hit end)
+	local has = mine.has
+	for _, x in ipairs(list) do
+		local left = x.hit - now
+		if riposte ~= nil and x.foe.name == riposte.name and not x.note.answer then
+			x.note.answer = true
+			stats.counters += 1
+			log(string.format("COUNTER %s by %s, lands %.3f after they parried you", x.what, short(x.foe.name), x.hit - riposte.at))
+		end
+		-- the end of your own swing is only known roughly: start pressing a little earlier then
+		local answer = riposte ~= nil and x.foe.name == riposte.name
+		local attacking = now - lastBusy < 0.25 and not answer          -- your next click may start another swing: take the first free moment
+		local lead = upDelay + (if attacking then CFG.early else cushion(x.foe))
+		if CFG.xEarly and chase.gameHolds ~= false and not mySwing and ismouse1pressed() then lead = math.max(lead, upDelay + CFG.holdAim) end
+		if CFG.xRead and not x.inside and x.parryable then
+			local late = upDelay + CFG.readLate
+			if lead > late then lead += (late - lead) * chase.doubt(x.foe) end
+		end
+		-- a quick hitter: every bit counts, F goes the moment their swing is seen (53 real hits: 77 % covered this way, 62 % a moment later)
+		if x.what == "swing" and knowing(x.foe.name).quick then lead = math.max(lead, upDelay + 0.17) end
+		-- the game swings on for you while you hold M1, and a swing of yours refuses F: in 17 of 24 real hits it began 0.1 to 0.3 s before theirs.
+		-- F has to go before it. Pressed 0.20 to 0.28 s before the hit it stopped 46 of 92, at 0.12 to 0.18 s only 8 of 39 (2026-12-24)
+		if x.parryable and not x.inside and not mySwing and chase.gameHolds ~= false and ismouse1pressed() then lead = math.max(lead, upDelay + CFG.heldAim) end
+		if x.inside then lead = upDelay + x.inside end
+		if dodgeCovers(x.hit) or (x.parryable and parryCovers(x.hit, now)) then
+			if not x.note.did then x.note.did = "covered by the last one" end
+			x.note.why = nil
+			-- pressed, but not up yet: the game drops presses now and then, and an extra one costs nothing
+			if x.parryable and tries > 0 and not up and (not blockSince or x.inside) and left > math.max(upDelay - CFG.futile, 0.05) and now - last >= CFG.retry and not held[CFG.keyParry] then press(now) end
+		else
+			-- the game's own rules for a dash: not while stunned, in a block pose or swinging. A parry that is already on its way rules it out too
+			local dashReady = CFG.dash and now >= noDashUntil and now - lastDash >= CFG.dashCooldown and not has.isDashing
+				and not has.Blocking and not has.Stun and not has.PauseCharacter and not has.NoDash and not has.Disabled
+				and not parrying(now)
+			-- the dash is kept for a guard breaker that is on its way
+			if dashReady and not x.must then
+				for _, y in ipairs(list) do if y.must and not dodgeCovers(y.hit) and y.hit - now < CFG.dashCooldown + chase.MUST.lead and y.hit > x.hit + 0.15 then dashReady = false end end
+			end
+			-- your own F was too early for this one: its cooldown counts before the game even shows it
+			local since = blockSince or (if tries > 0 and first == chase.handFirst then first + upDelay else nil)
+			if chase.fHand and not x.parryable and left < 0.5 and has.Blocking then keyrelease(CFG.keyParry) chase.fHand = nil log("your block let go: this one goes through a block") end
+			local readyAt = if since then since + CFG.parryAgain - upDelay else now
+			-- while the wait runs, the parry is up a moment after it ends at best: if that is too late, dodge instead
+			-- mid-swing, or just out of a cancelled one: F comes too late, a dash doesn't
+			local tired = false
+			if mySwing then tired = mySwing.start + kit.busyFor + upDelay > x.hit - 0.02
+			elseif now - freedAt < 0.4 then tired = freedAt + CFG.feintLock + upDelay > x.hit - 0.02 end
+			local inTime = if tired then false elseif since then since + CFG.parryAgain + 0.05 <= x.hit else now <= x.hit - upDelay + 0.03
+			-- something that can't be parried lands together with this one: a single dodge answers both, a parry would leave you open to it
+			local both = false
+			if x.parryable and dashReady then
+				for _, y in ipairs(list) do if not y.parryable and y.hit >= x.hit and y.hit - x.hit < 0.2 then both = true end end
+			end
+			if (not x.parryable or x.dash or not inTime or both) and dashReady and left > CFG.dashLeast then
+				x.note.why = "waiting to dodge"
+				freeHands(now, x, if x.lead then 0.2 else 0.08, CFG.dashLock)
+				if left <= (if x.lead then x.lead elseif attacking then 0.26 else CFG.dashLead + ping()) and not mySwing then
+					lastDash, dashChecked = now, false
+					stats.dash += 1
+					x.note.did = string.format("DODGED %.3f before", left)
+					if chase.baited(x.foe, now) then x.foe.baitAt = nil stats.baitDodged = (stats.baitDodged or 0) + 1 end
+					dodge(x.foe, now, x.hit)
+					log(string.format("DODGE %s by %s  %.3f before the hit  dist %.1f  %s", x.what, short(x.foe.name), left, x.dist, if both then "covers two attacks" elseif x.parryable then "parry not ready" else "can't be parried"))
+				end
+			else
+				if not inTime and not x.note.noDash and left < 0.25 and CFG.dash then
+					x.note.noDash = true
+					log("no dodge against " .. x.what .. ": " .. (if has.isDashing or now - lastDash < CFG.dashCooldown then "dash on cooldown" elseif has.Blocking then "still blocking" elseif has.Stun then "stunned" elseif has.PauseCharacter then "held by the game" elseif parrying(now) then "a parry is under way" else "not allowed"))
+				end
+				freeHands(now, x, upDelay, CFG.feintLock)
+				x.note.why = if left > lead then "not yet" elseif now < readyAt then "F on cooldown" elseif dodging(now) then "still dodging" elseif up then "old parry still up" elseif has.Stun then "stunned" elseif mySwing then "mid-swing" else "pressing"
+				-- later than this it could not be up in time, and would only cost you the next one
+				if x.parryable and left <= lead and left > math.max(upDelay - CFG.futile, 0.05) and now >= readyAt and not up and not dodging(now) and now - last >= CFG.retry and not held[CFG.keyParry] then
+					if tries == 0 then
+						stats.parry += 1
+						x.note.did = string.format("PARRY %.3f before", left)
+						answered = { name = x.foe.name, lead = left + (x.shift or 0) - upDelay, hit = x.hit + (x.shift or 0), spoiled = has.Stun ~= nil or mySwing ~= nil or attacking }
+						if x.what == "Right Blade Sweep" then chase.sweep = { name = x.foe.name, at = x.note.start or now } end
+						log(string.format("PARRY %s by %s  %.3f before the hit  dist %.1f  aim %.2f", x.what, short(x.foe.name), left, x.dist, x.aim))
+					end
+					press(now)
+				end
+			end
+			-- one thing at a time: the soonest one that isn't covered. One that can't be answered any more doesn't keep the next one waiting
+			if left > math.max(upDelay - CFG.futile, 0.05) or not x.parryable or tries > 0 then return end
+			if not x.note.did then x.note.why = "too late, saving F for the next one" end
+		end
+	end
+end
+
+local lastStep, didParry, worstGap, gapAt = 0, false, 0, 0
+local acting = false
+local parts, partAt, partName = {}, 0, "start"
+local function part(name)
+	local now = tick()
+	parts[partName] = (parts[partName] or 0) + now - partAt
+	partAt, partName = now, name
+end
+local function posture()
+	local bar = mine.model:FindFirstChild("Posture")
+	return if bar then tostring(math.floor(bar.Value)) else "?"
+end
+-- SOMEBODY IS GONE (died, left, taken apart by the game): nobody may be read who has no body any more, and nothing may still aim at them
+function chase.gone(foe, now)
+	if foe.sureAt ~= now then foe.sureAt = now foe.off = foe.lost or not foe.root or not foe.root.Position end
+	return foe.off
+end
+function chase.forget(foe)
+	swings[foe.name], casts[foe.name] = nil, nil
+	if strike and strike.foe == foe then strike = nil end
+	if trip and trip.foe == foe then endTrip("they are gone") end
+	if chase.leap and chase.leap.foe == foe then chase.lungeEnd("they are gone") end
+	for _, k in ipairs({ "foe", "quarry", "minds" }) do if chase[k] == foe then chase[k] = nil end end
+	for _, k in ipairs({ "turn", "hunted", "cut" }) do if chase[k] and chase[k].foe == foe then chase[k] = nil end end
+end
+function chase.clean(now)
+	for i = #foes, 1, -1 do
+		local foe = foes[i]
+		if (foe.lost or not foe.root or not chase.resting and (foe.dist < 40 or foe.hand)) and chase.gone(foe, now) then table.remove(foes, i) chase.forget(foe) end
+	end
+	for _, foe in ipairs({ strike and strike.foe or false, trip and trip.foe or false, chase.foe or false, chase.quarry or false, chase.minds or false }) do if foe and chase.gone(foe, now) then chase.forget(foe) end end
+	for _, k in ipairs({ "leap", "turn", "hunted", "cut" }) do local foe = chase[k] and chase[k].foe if foe and chase.gone(foe, now) then chase.forget(foe) end end
+	for name, c in pairs(casts) do if chase.gone(c.foe, now) then casts[name] = nil end end
+end
+-- ERRORS: every different one is kept in a file at once, so a server change can't lose it
+chase.told, chase.bad, stats.errors = {}, 0, 0
+function chase.note(err, where)
+	stats.errors += 1
+	local text = tostring(err)
+	for _, foe in pairs(book) do if #foe.name > 2 then text = string.gsub(text, (string.gsub(foe.name, "%W", "%%%0")), "someone") end end          -- no names of players
+	if #lp.Name > 2 then text = string.gsub(text, (string.gsub(lp.Name, "%W", "%%%0")), "you") end
+	text = "in " .. where .. ": " .. string.sub(text, 1, 300)
+	if chase.told[text] or (chase.toldNumber or 0) >= 40 then return end
+	chase.told[text], chase.toldNumber = true, (chase.toldNumber or 0) + 1
+	log("ERROR " .. text)
+	print("demonslayer error:", text)
+	pcall(function()
+		local file = "demonslayer_errors.txt"
+		local known, version = pcall(readfile, "ds_new_version.txt")
+		if isfile(file) and #readfile(file) > 20000 then writefile(file, string.sub(readfile(file), -10000)) end
+		local line = string.format("%.0f  version %s  place %s  %.1f s after the start  %s\n", tick(), if known then tostring(version) else "?", tostring(game.PlaceId), tick() - t0, text)
+		if isfile(file) then appendfile(file, line) else writefile(file, line) end
+	end)
+end
+-- it goes wrong again and again: let go of everything and forget every plan, then look at everybody anew
+function chase.mend()
+	pcall(endTrip, "an error")
+	pcall(chase.lungeEnd, "an error")
+	pcall(chase.release)
+	for key in pairs(held) do keyrelease(key) end
+	table.clear(held)
+	if clickUntil then mouse1release() end
+	if feintUntil then mouse2release() end
+	clickUntil, feintUntil, strike, followUp, answered, riposte, mySwing, yourFeint, realNext = nil, nil, nil, nil, nil, nil, nil, nil, false
+	trip, chase.leap, chase.foe, chase.quarry, chase.minds, chase.turn, chase.hunted, chase.cut, chase.wish, chase.using, chase.felt = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	table.clear(swings) table.clear(casts) table.clear(ended) table.clear(judged)
+	if chase.studied then table.clear(chase.studied) end
+	table.clear(chase.keys)
+	mine.at, mine.root, mine.base, mine.has = nil, nil, nil, {}
+	book, foes = {}, {}
+	stats.mended = (stats.mended or 0) + 1
+	log("mended: plans and targets start over")
+end
+-- still wrong after that: the newer features rest for a while, the old core goes on. The menu hands its switches over all the time, so they are put down before every step
+function chase.plainly(now)
+	if not chase.plainTill then return end
+	if now < chase.plainTill then
+		for k, v in pairs(CFG) do if v == true and string.find(k, "^x%u") then chase.plainWas[k] = true CFG[k] = false end end
+	else
+		for k in pairs(chase.plainWas) do CFG[k] = true end
+		chase.plainTill = nil
+		log("the newer features are back")
+	end
+end
+function chase.wrong(err, now)
+	chase.note(err, partName)
+	chase.bad += 1
+	chase.badSince = chase.badSince or now
+	if chase.bad >= 5 and now - (chase.mendAt or -9) > 1 then chase.mendAt = now chase.mend() end
+	if now - chase.badSince > 2 and not chase.plainTill then
+		chase.plainFor = math.min((chase.plainFor or 5) * 2, 160)          -- 10 s the first time, longer when it comes back
+		chase.plainTill, chase.plainWas = now + chase.plainFor, {}
+		log(string.format("the newer features rest for %.0f s", chase.plainFor))
+	end
+	if now - chase.badSince > 5 and not failed then failed = true log("nothing worked for 5 s") end
+end
+function chase.fine()
+	if chase.bad >= 5 then log(string.format("works again after %d errors", chase.bad)) end
+	chase.bad, chase.badSince, failed = 0, nil, nil
+end
+local function step()
+	local now = tick()
+	if now - lastStep < 0.003 then return end
+	-- the longest pause between two steps lately: a pause is time in which nothing can be answered
+	if now - gapAt > 0.5 then gapAt = now worstGap = 0 end
+	worstGap = math.max(worstGap, now - lastStep)
+	lastStep = now
+	stats.steps += 1
+	table.clear(parts) partAt, partName = now, "keys"
+	chase.byHand(now)
+	chase.rules(now)
+	for key, untilTime in pairs(held) do
+		if now >= untilTime then keyrelease(key) held[key] = nil end
+	end
+	if feintUntil and now - (feintDown or 0) > 0.03 and (not mySwing or not mySwing.cancelled) then mouse2release() feintUntil = nil end
+	if feintUntil and now >= feintUntil then
+		local w = mySwing
+		if w and w.cancelled and not w.yours and now - w.cancelAt < 0.7 and (not w.trigger or now - w.trigger < 0.06) then feintUntil = now + 0.01
+		else mouse2release() feintUntil = nil end
+	end
+	local down = iskeypressed(CFG.keyToggle)
+	if down and not toggleDown and not _G.dsAsking and isrbxactive() then on = not on log("switched " .. (if on then "on" else "off")) show(now) end
+	toggleDown = down
+
+	local me = lp.Character
+	local at = me and me.Address
+	if at ~= mine.at or (me and not mine.root) then
+		mine.at, mine.model, mine.base, mine.has, busyValue = at, me, nil, {}, nil
+		mine.root = me and me:FindFirstChild("HumanoidRootPart")
+	end
+	if mine.root and not mine.root.Position then mine.root = nil end
+	chase.clean(now)
+	chase.early(me, now)
+	local root = mine.root
+	if not root then table.clear(swings) table.clear(casts) endTrip("gone") return end
+	upDelay = upDelay or 0.075 + ping()
+	if weapon and weapon ~= kit.name then takeKit(weapon) end
+	part("yourself")
+	readSelf(me, now)
+	chase.watchBack(root, now)
+	chase.pace(me, now)
+	-- the ones who can hurt you; the others only while a skill is under way, to learn from whoever it hits
+	part("opponents")
+	local casting, near, others = next(casts) ~= nil, 0, 0
+	if weapon or not chase.awayAt then chase.awayAt = now end
+	chase.resting = not weapon and now - chase.awayAt > 1.5 and not mySwing and not chase.using and not chase.leap and not trip and chase.unfought()
+	local learn = if marker then 0 else 2          -- the sign of a swing, new on every server, is still learned
+	for _, foe in ipairs(foes) do
+		if CFG.xList then foe.react = chase.allowed(foe) end
+		if CFG.xList and not foe.react then
+			foe.struckAt, foe.mineTill = nil, nil
+			swings[foe.name] = nil
+			if casts[foe.name] then casts[foe.name] = nil end
+			if chase.quarry == foe then chase.quarry = nil end
+			if chase.foe == foe then chase.foe = nil end
+			if chase.minds == foe then chase.minds = nil end
+			if chase.turn and chase.turn.foe == foe then chase.turn = nil end
+			if chase.hunted and chase.hunted.foe == foe then chase.hunted = nil end
+			if strike and strike.foe == foe then strike = nil end
+			if chase.leap and chase.leap.foe == foe then chase.lungeEnd("not on your React list") end
+		end
+		if chase.resting then
+			-- creatures nearby keep the slow searches away, people walking around in town don't
+			if (foe.npc or foe.demon) and foe.dist < 36 and foe.react then near += 1 end
+			if learn > 0 and foe.dist < 36 then learn -= 1 look(foe, foe.model, now) end
+			continue
+		end
+		-- the ones you have switched off are watched too, four at most: their skills teach the timing, and you are told when one of them hits you
+		if (foe.dist < math.max(36, chase.wide(36)) or CFG.xHand and foe.hand and foe.dist < chase.HAND.seefar) and near < 8 and (foe.react or casting or others < 4) then
+			if foe.react or casting then near += 1 else others += 1 end
+			-- far away and doing nothing: every second time is enough
+			foe.turn = (foe.turn or 0) + 1
+			if foe.dist < math.max(18, chase.armFar(foe, learned[foe.name]) + 3) or CFG.xHand and foe.hand or foe.turn % 2 == 0 or not foe.base or casts[foe.name] or swings[foe.name] then look(foe, foe.model, now) end
+			foe.seen = now
+			foe.dist = (foe.root.Position - root.Position).Magnitude
+		end
+	end
+
+	local list = {}
+	part("attacks")
+	readBlocks(now)
+	readRiposte(now)
+	readSwings(root, now, list)
+	readSkills(root, now, list)
+	chase.study(root, now)
+	sortEnded(now)
+
+	part("results")
+	local did = mine.has.DidParry ~= nil
+	if did and not didParry and answered then chase.traded(answered.name, now) end
+	if did and not didParry then chase.landing(now) stats.stopped += 1 log("STOPPED ONE  posture " .. posture()) startStrike(now) learnTiming(true) end
+	if CFG.xDemon and did and not didParry then chase.felt = { at = now, parried = true } end
+	if answered and now > answered.hit + 0.25 then answered = nil end
+	didParry = did
+	local hit = mine.has.Hit ~= nil
+	if CFG.xDemon and hit and not wasHit then local raised = parryUp[lp.Name] chase.felt = { at = now, raised = raised ~= nil and now - raised > 0.06 and now - raised < 0.24 } end
+	chase.unmarked(now)
+	if hit and not wasHit then
+		chase.settled()
+		chase.landing(now)
+		stats.hits += 1
+		if answered then if mySwing or math.abs(now - answered.hit) > 0.15 then answered = nil else learnTiming(false) end end
+		local about = {}
+		for _, x in ipairs(list) do about[#about + 1] = string.format("%s by %s due %.3f %s", x.what, short(x.foe.name), x.hit - now, x.note.did or "nothing done") end
+		log(string.format("GOT HIT  on %s  fists %s  focused %s  swinging %s  stun %s  F waits %s  blocking %s  parry up %s  worst gap %.3f  posture %s  weapon %s  | %s", tostring(on), tostring(armed), tostring(isrbxactive()), tostring(mySwing ~= nil),
+			tostring(mine.has.Stun ~= nil), tostring(blockSince ~= nil), tostring(mine.has.Blocking ~= nil), tostring(up ~= nil), worstGap, posture(), tostring(weapon), if #about > 0 then table.concat(about, "; ") else "nobody seen attacking"))
+		if mySwing or chase.lastAge then log(string.format("  own swing age %s, cancel wait %s, quiet %s", if mySwing then string.format("%.2f%s", now - mySwing.start, if mySwing.cancelled then " cancelled" else "") else "-", if mine.has.FeintCD then string.format("%.2f in", now - (chase.cdAt or now)) else "no", tostring(chase.quiet))) end
+		-- hit by someone the script leaves alone because of your own switches: the menu tells you
+		if #list == 0 then
+			local near, who = 14, nil
+			for _, foe in ipairs(foes) do
+				if foe.dist < 14 then log(string.format("  near you: %s  %.1f studs  %s  %s", short(foe.name), foe.dist, if foe.demon then "demon" elseif foe.npc then "npc" else "slayer", if foe.react then "watched" else "SWITCHED OFF")) end
+				if foe.dist < near then near, who = foe.dist, foe end
+			end
+			if who and not who.react then stats.unseen = { at = now, kind = if who.npc and not CFG.npcs then "NPC" elseif who.demon then "demon" else "slayer" } end
+		end
+	end
+	wasHit = hit
+
+	-- the game refused the dash: there may still be time to parry
+	if not dashChecked and now - lastDash > 0.05 then
+		dashChecked = true
+		if not mine.has.isDashing then
+			endTrip("refused")
+			local again = blockSince ~= nil and now - (chase.dashAgain or -9) > 1
+			if again then chase.dashAgain = now end
+			lastDash, noDashUntil = -9, now + (if mySwing or again then 0.01 else 0.4)
+			local on = {}
+			for n in pairs(mine.has) do on[#on + 1] = n end
+			log("dash refused, " .. (if again then "once more" else "parrying instead") .. "  on you: " .. table.concat(on, ","))
+		end
+	end
+	part("acting")
+	comeBack(root, now)
+	chase.finger(now)
+	-- a switched off answer: without the parry everything is for the dodge, and what nothing may answer must not hold your swings back
+	for i = #list, 1, -1 do
+		if not CFG.parry then list[i].parryable = false end
+		if not list[i].parryable and not CFG.dash then table.remove(list, i) end
+	end
+	if #list > 0 and on and armed then chase.dangerAt = now end
+	chase.threats = list
+	chase.soon = nil
+	for _, x in ipairs(list) do if x.hit > now and (not chase.soon or x.hit < chase.soon.hit) then chase.soon = x end end
+	local thrown = chase.struck(root, now)
+	if chase.retreat(root, now) or chase.stepOut(root, now) or chase.backOff(root, now) then thrown = nil
+	elseif thrown and thrown.dist > 9 or not chase.flank(root, now, #list > 0) then chase.pushUp(root, now, #list > 0, thrown) end
+	if chase.goalAt ~= now and not chase.cut then chase.hunt(root, now, #list > 0) end
+	chase.finishTurn(root, now)
+	chase.stride(root, now, #list > 0)
+	chase.calm = near == 0 and #list == 0 and not mySwing and not chase.using
+	local mySkill = if on and (armed or chase.using) and not _G.limbBusy and isrbxactive() then chase.skill(now, #list > 0) else nil
+	if mySkill == "running" then
+		for _, x in ipairs(list) do x.note.why = "your own skill is running" end
+		judge(now)
+		acting = true
+	elseif on and (armed or now - (chase.overAt or -9) < 0.8) and not _G.limbBusy and isrbxactive() then
+		-- what the one you just parried had started is over: it must not hold your answer back
+		if strike or now - struckAt < 0.5 then
+			for i = #list, 1, -1 do
+				local foe = list[i].foe
+				local start, over = list[i].note.start, knowing(foe.name).openedAt          -- only what began before your parry; a new attack counts at once
+				if over and now - over < 1.5 and start and start < over then table.remove(list, i) end
+			end
+		end
+		local stance = chase.stance(now) or chase.cut ~= nil          -- no swings of its own while you get away
+		local busy = mySkill ~= nil or hitBack(now, #list > 0 or stance)
+		if mySkill then chase.hush(now, cantSwing(now)) end
+		if not busy then holdFire(now, #list > 0 or stance or (not strike and (underPressure(now) or chase.risky(now) or chase.bare(now)))) end
+		-- the parry timing you chose: every parryable hit is taken for this much sooner or later. What really happened is still learned from the real moment
+		if CFG.timingBy ~= 0 then for _, x in ipairs(list) do if x.parryable then x.shift = CFG.timingBy x.hit -= x.shift end end end
+		if #list > 0 then defend(root, now, list) end
+		if mySkill then judge(now) else attack(root, now, #list > 0 or stance) end
+		chase.step(root, now)
+		acting = true
+	elseif acting then
+		-- switched off, weapon away, window left or limb training: let go of whatever the script itself holds, and forget what it had planned
+		acting = false
+		if clickUntil then mouse1release() end
+		if feintUntil then mouse2release() feintUntil = nil end
+		clickUntil, strike, followUp, yourFeint, realNext, freeSince = nil, nil, nil, nil, false, nil
+		chase.lungeEnd("switched off")
+		chase.wish, chase.using = nil, nil
+		endTrip("defense off")
+		chase.release()
+	elseif chase.gameHolds == false and armed and not _G.limbBusy and isrbxactive() then
+		holdFire(now, false)          -- the defense is off, but holding M1 keeps swinging
+	end
+	local took = tick() - now
+	stats.spent += took
+	stats.slowest = math.max(stats.slowest, took)
+	if took > 0.08 then
+		part("end")
+		local most, name = 0, "?"
+		for n, t in pairs(parts) do if t > most then most, name = t, n end end
+		log(string.format("SLOW STEP %.3f, %.3f of it in %s", took, most, name))
+	end
+end
+
+-- keys this script holds: let go of sprint as soon as no chase asks for it, and of everything when nothing steers any more (you died, the server changes, an error)
+function chase.unstick(now)
+	if not next(chase.keys) then return end
+	local key = CFG.keyRun
+	if (CFG.xStick or CFG.xSmart or CFG.xBoost) and chase.keys[key] and now - (chase.runAt or -9) > 0.2 then keyrelease(key) chase.keys[key] = nil chase.let[key] = now stats.unstuck = (stats.unstuck or 0) + 1 end
+	if next(chase.keys) and (not mine.root or not isrbxactive() or now - math.max(chase.goalAt or -9, chase.runAt or -9) > 0.6) then chase.release() end
+end
+-- the last server's script ended while it held sprint: nobody else lets go of it
+if iskeypressed(CFG.keyRun) then keyrelease(CFG.keyRun) end
+local stepping = false
+local function safeStep()
+	chase.unstick(tick())
+	if not running or stepping then return end
+	stepping = true
+	chase.plainly(tick())
+	local before = stats.steps
+	local ok, err = pcall(step)
+	stepping = false
+	if not ok then chase.wrong(err, tick()) elseif stats.steps ~= before and chase.bad > 0 then chase.fine() end
+end
+local restartLoop
+conns[1] = RunService.Heartbeat:Connect(function()
+	if dsGone() then return end
+	if restartLoop then restartLoop() end
+	if chase.resting and not armed and tick() - lastStep < 0.05 then return end
+	if chase.calm and tick() - lastStep < 0.03 and not ismouse1pressed() then return end          -- nobody around: a lighter pace
+	safeStep()
+end)
+local loopId, loopAt = 0, tick()
+local function fastLoop()
+	loopId += 1
+	local id = loopId
+	loopAt = tick()
+	task.spawn(function()
+		while running and id == loopId do
+			loopAt = tick()
+			-- once per picture is all the game gives. In between only while an attack is coming or a picture takes long
+			local since = loopAt - lastStep
+			if since > (if chase.resting and not armed then 0.055 else 0.03) and not chase.calm or since > 0.009 and loopAt - (chase.dangerAt or -9) < 0.1 then safeStep() end
+			task.wait(0.004)         -- without a number it spun 230000 times a second and kept a processor core busy for nothing
+		end
+	end)
+end
+fastLoop()
+
+function restartLoop()
+	if running and tick() - slowAt > 1.5 then log(string.format("the slow loop had stopped for %.1f s, started again", tick() - slowAt)) slowLoop() end
+	if running and tick() - loopAt > 0.15 then log(string.format("the fast loop had stopped for %.2f s, started again", tick() - loopAt)) stats.restarts = (stats.restarts or 0) + 1 fastLoop() end
+end
+_G.fistParryState = function()
+	return { calm = chase.calm, alone = function() return chase.alone(tick()) end, rest = chase.resting == true, finding = chase.finding, switch = function(v) if on ~= v then on = v log("switched " .. (if v then "on" else "off")) show(tick()) end end, dangerAt = chase.dangerAt, on = on, armed = armed, fists = armed, weapon = weapon, kit = kit, slow = tick() - slowAt, foes = #foes, stats = stats, failed = failed, errors = stats.errors, mending = chase.bad >= 5 or chase.plainTill ~= nil, cfg = CFG, moves = moves, marker = marker, busy = busyState, upDelay = upDelay, common = common }
+end
+-- after you change servers it starts by itself; nothing happens in other games, or once you have stopped it with _G.fistParryStop()
+pcall(function()
+	writefile(CFG.stay, "on")
+	if type(queue_on_teleport) == "function" and _G.dsLiveState then
+		queue_on_teleport([[task.spawn(function()
+			if _G.dsLiveState or not isfile("demonslayer_live_loader.lua") or (isfile("demonslayer_stay.txt") and readfile("demonslayer_stay.txt") ~= "on") then return end
+			local start = loadstring(readfile("demonslayer_live_loader.lua"), "loader")
+			if type(start) == "function" then start() end
+		end)]])
+	elseif type(queue_on_teleport) == "function" then
+		queue_on_teleport([[task.spawn(function()
+			if not isfile("demonslayer.lua") or (isfile("demonslayer_stay.txt") and readfile("demonslayer_stay.txt") ~= "on") then return end
+			if game.GameId ~= 4127666953 then return end
+			for _ = 1, 120 do
+				local events = game:GetService("ReplicatedStorage"):FindFirstChild("EVENTS")
+				local me = game:GetService("Players").LocalPlayer
+				if events and events:FindFirstChild("Block") and me and me.Character then break end
+				task.wait(0.5)
+			end
+			if _G.fistParryState then return end          -- another one was faster
+			local start = loadstring(readfile("demonslayer.lua"), "demonslayer")
+			if type(start) == "function" then start() end
+		end)]])
+	end
+end)
+_G.fistParryStop = function()
+	running = false
+	pcall(writefile, CFG.stay, "off")
+	pcall(endTrip, "stopped")
+	pcall(chase.lungeEnd, "stopped")
+	pcall(function() local p = _G.dsPace if p then for _, s in ipairs(p.rest) do chase.poke(s, CFG.paceNormal) end if p.own and mine.model and mine.model.Address == p.of then chase.poke(p.own, CFG.paceNormal) end end end)
+	pcall(chase.release)
+	pcall(keepMoves)
+	pcall(keepPeople, true)
+	pcall(function() if #lines > 0 then appendfile(CFG.log, table.concat(lines, "\n") .. "\n") lines = {} end end)
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	for key in pairs(held) do keyrelease(key) end
+	if feintUntil then mouse2release() end
+	if clickUntil then mouse1release() end
+	pcall(function() label:Remove() end)
+	_G.fistParryStop, _G.fistParryState = nil, nil
+end
+print("demonslayer defense loaded")
+end
+
+-- ===== DEMON EYE =====
+local function start_slayers()
+-- slayers: shows where the slayer NPCs are, with the game's own crossed katanas and the distance under it. It only looks and draws: no keys, no movement, no mouse.
+-- Other players, people who just talk and dead ones get no marker. Stop: _G.slayersStop()
+if game.GameId ~= 4127666953 then print("slayers: not the demon slayer game, not starting") return end
+if _G.slayersStop then pcall(_G.slayersStop) end
+
+local CFG = {
+	icon = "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",
+	most = 8,                      -- the nearest ones
+	size = 28, sizeNear = 35,          -- pixels far away, close by
+	above = 5.2,                   -- studs over the middle of the body, so it floats over the head
+	edge = 14,                     -- pixels: closer to the edge of the screen it counts as out of view
+	near = 14, clear = 30,         -- studs: gone when you stand in front of one, fully there from here on
+	solid = 0.92,
+	look = 0.5,                    -- seconds between two looks at who is there
+	glide = 0.09, fade = 0.16,     -- seconds, how softly it follows and appears
+	spring = 170, calm = 17,       -- the little bounce when one appears: overshoots by about a tenth
+	bob = 1.6, bobEvery = 2.6,     -- pixels up and down, seconds for one round
+	digit = 9.5,                    -- pixels wide, the letters of the distance
+	log = "slayers_log.txt",
+}
+local DIGITS = { [0] = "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", [1] = "iVBORw0KGgoAAAANSUhEUgAAADAAAABICAYAAACwc3YrAAAE/ElEQVR42u2a3atc1RnGf+9ae/bsmZyTOR9peim0lRZFKn5RNDVKW7W0FLxoK40xNYooIi20iDUEvPCuGAjiH1AUoRelvbfWNGC9qC0tQqFg8d6QzpmPM3v2zF7r8WJmwkkM6Tmnc04msB/YF3tv9trv836ttd53QYUKFSpUqFChQoUKFXYJ24fx3TX+E6fXQsLvgKQtkgUcIEAtWis0Rt8i6CYgmT4HMDPLzfS39nD4l0VxIbfFLVjJmieQfgl8CbP6lvczlJJy4PcU+c870Jk+105+mszJxy/5cqvZvN2CXkb6gaAw6IF1r9SUFDFwmJ0ga4hhfnI6nvbDApdpG2D1wIFbY6lnDD0GLANdwLxP3Hg8IsR4ST6H4RM/07YEmQt6pF0OP5jGTthLC9hM8DU4GJvN+xX0I5XxIcNWgR7Qdc55JDYGPa0fbLksa4AmJCTR7/clyYBgWEOeuyj5YKdKTXYhvFaz7N4Y+Ulw9gBBNxnUgD6o7ZzzZs73B30FxMnjj2cvnf5V89ChNacwxqU1Njtd3XPHkfZ/2xtKaylCiaKy3bhCslPhV9LmKUkvmVkqKTfIgU3vEw/Rbw5yFUS+cecdyalTLza/9+ijdYgQy6nz1fCTNDSXzJHsIKeHVtr4IY5XEG2hvp9o28py7DuDngC+ftutyfPPP9s4dvyxLG2uEYvOLG8iCatBOS7nlvq2SyAAzpx7Soojg+DMks18oALp0FLLff/bD9ae+Omx7LuPfKeeLX8BQo8w3MD7y+czM5ub9rdLwACtw4GAvmxQOOd8Ph7p7rvurJ04+UT96NH70ptv+ZqHBoQ+YdjGOfc54fcC246BgqW6V0wNcM5bXo7jseM/Tp9+7oUG6sNoRIjDfRP8yny+DTOYrpxkRqMxZVkyGuRghvceMyPGiKTFInBVUmYkSYJzk2EUIyEEXL2JpdlkilpkApKIMVKWJYoRqzfw2Rr//PCv4bdvvl3Ip3tuif+LQOI9zjmy5XWs3uSTj/8TXj398uC+bz7Ufu/dcyPzdRS1GEF8meaRDKzb7enf//oovH/+3OjdP54bv/enP48vtC/GEjjYWrIdrsv2lkBGrxhbY4QglCUH6w07c+b14Wu/Pptf3OzJgKVa3dZbK/Zpt6MQ4sIEsQC7AJvIPgIaQGlAkQ81Go9Zay7banPZvPeEMuxbBtpJDEx2WRbPCsaCA0DpnCudsxBCSQjlvgq+UwIBsI3h8DzOP2myC8AKZoeRrexDcWAuQSzAOnn/d0tLS+eTUg8rhi9i7qKZPkF2RvAVQbGoBGYkXL/fvwC8tfVFq94cgmyRLbC1lmPTJfZsD+uvlxvtdlMvoNxC4LrFgOMGR0WgIlARqAhUBCoCFYGKwHVYzG277DK7ZvdsuV9oApMibg1fS2BaajQJXI2kliw2AQNGxYher6047OO8u2QBqyVsdrqalxVsDt8LcCtZ8x1J9xgMBC5NUxpZdpXa0GUtJib7ClsH/WKjyF+fKrXcLwvoUlPO+IdhRxFdQ+moKBgMBrpa4/GKJp8Tyl3Qh7tps9qcMllcTpe/6iy8Y2idSYcSM3eNAI9TLnZY0m86Rf7k1gbifje6HRBXs+xIlL1hcPO0uX2t8WeN7j9Q5D/bbaN73p36uM76ctkYPDw9XuCukaWGZvp7ezh8/0afGBfusMf/OmJzwxy3qVChQoUKFfYcnwHJzzLg4jgMGAAAAABJRU5ErkJggg==", [2] = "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", [3] = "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", [4] = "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", [5] = "iVBORw0KGgoAAAANSUhEUgAAADAAAABICAYAAACwc3YrAAALO0lEQVR42u2ae6xl9VXHP+v324+zz7lnnzMDdLAMpYAVxVRSH3FEW7DBUimm5Z9aH9E0CgZhYgOJVGuUmFgkIQatWiWm2hdpDVpDUWla2yqPOlgnUkxLZ6BMeHTu3Dtz79w5r7sfv7X845wzcy8F5sydO2jiXcn+52Sf/Vvf9fyutTdsyZZsyZZsyZZsyZZsyZZsyQZF/pf++3JirxZof4ae7U/VMKdjRXcONHUTPOHAFmGwxgMyqzdkA2BlW5rdoPAeEdk5Pv+0RcGeE+Nvl4vRX0yUnwmEnJqh0E7S/FMRbgLrA/Umhk8E0sLsI0fL0Y1AmACwzQDggZA3Gj/ncB/F7AjgnHPiokhQ25gfFHCC1rWpqgEBkR0B3ttbHX5seu5JUM98lDjcuzELgIiIG4yGVmB6uqZPEWk2MmdmhlnhRa4DPj45l9MFMI3FBOM8g9I75wZlYW/+iR+P337ttYnWqzg59VxWM1yU8s+ffaB8+N/3VK0kdUG1FuPciW7VyXJhVg+wA+JCrCOGOucpQm1Xv/2q5NbbbmuergdWlo/YvzzySNV2TYLqNN9kxsSZTQZzNH0lDcGmFYI4iamrinp1ichHp6x40IBPc4bDgZ1G5s8WQlmVdqrx/WZmCNDOcxfFMdQRUXTqACQIPo5xznMmAQBQqm+Ls3gMQImATp4L44xeb9kQMDu5UUMIWF2jGjjTHgAXOuAiIJgZsYsk77TlpQqFb3Rn6m/RpF9lzUzOuAfEXMeESKAyMxfHEXnelnGZXnO+CPff9+nimWcOhCSJ5ZU8oaa4KOM/HttbpT6aesJmaWCnDAAnuZjFCCMNSpKk5Hnuxr0HzAxxDlPlzjvuGj26d285ayVp4GimDVHVIBCZcGjS5U9KJ2YPIbMcJBJEQV0UR9Lp5HKCtoytX1WVGVg7SiRrZqLh5IZUrVE1BRSRBsb9E8U3rROjYrlD/Lj8KWka0263wZTjOSxCXdcsHVmyEEyqspopmScJ00Bkzsw+uVKMPjHlXpsRQgbgTXKDgICqWZ7nLoojQXVd/K+urjIcDMx796LqZLwMFmdID+x5B/cfLUZ3A+WsbHRmAGrSEUEREbNAnucujiJZp5V4VlZ6OhoVBA1jIoAhIjjn8JNmp3q8zJqBFzhUm79hpeh/fU0Xntl1s415YjmYChAwup1c1jYvmzTo3rFjFsWeTqcj27Z1pdvtSNZqipmxNOzZ0rBnIYQpGBEowC6NJHxme5btmhLHzSyjNi5CkpuZiSAByLsdIYqwqjoRKqHk4u++2D+650vd9tycxEkiqkqv17eD3z4Yvv7kvvDQvz5cPfhPnyvnl5e022gK4MxsYHCemtw7lyTv6JflN2bNgVkHHt9Jsy930qx3VrO9ACzc+N5fOmZWWFhdMiuPnrjqY2Y2MrOBmfbHlw3NrLSxlPb0vv+ub735xl7TRYvtKFncnrUWu2l2sJtmw07afOgcmJuV0M00hlwAsUAH0Km1O92Og+g7q4wqWoywssSqanyVBVr0qUdH0KLPRW+42N/1oT+f+/R9H88bcy0pqspEJAJWBH6sajR/YzrubAqAIUSIrOUN1unkYiaEoKgqIYTj13gumaSOyPEkjqII5xxajKhHR7j2uvck937yI20feTEzRMSDHTPj+u1ZtnPSA9xpAxg0m20zkjXDNt1uV0SEJGvg0ha+keMbncmV49IMiSJUxwDXHToBUw0Pc9U170re//5bmivFyJzzAhQCrw3B3j3L2BvNRKXruhPER4CqBhxI2mhIv79i888+rb1e3/r9vhVFYQBpmsqOc3e4888/z2X52QIBLYY4t95e3nss9Lnxphuyj3303tVnn30upHHi1KwSJ1cDd58skWWWTcTZSfKGWvy/AfF4EjQ555xzXNBAvzewuq6sruvpNEXkPUmScO537XBX/dRbkxtv/rXsey79AW9lDxH3Ikpd4xvb+MCttww++Ed/PDy7lUtdVx5k4Nxw19KIF16pIrlZSujhsnwOYR5IARMRDs7P68LCohbFqqkq3nvSJCFNEpxzVFXFt751QO/+8D3DK664+uhDX/xCJckcGtbrYSaYCbsu/9EoEScTRhrA5oKml5xuEk8J1aqZfBg5cX8SxyRxjPce55wIyJrkNRHRNEl4Td5xhw8f1t2//r7+YOWIuXh95XJOECm58MILonYjow71BACpSXTuyfR0s25vVorhPWbyeaA9CaNptREzK+3EBsEbNIDczKQsSjpZS765b3+95yt7anyT8QoITkxzSqfblThNBZ3+JpE3m9usiUy7abYb7HLGO0y3xkORCUuo+yukfsI7NwiqDcRfgdnN4yc4apSD354P4GOzlyjxZhtaTkezJHE3bl4GdvuEeJUyFlRVgPEex+lucPuDyQFBRphdMq1iZoozR7PVkim5W8uhBMexYz2tytrEgZkJUAdx/U0BgPAziHTEbEFE4rKqCCFYq9kSM0VVDWM78GaBt4ITsBIYOucIGui02/KDP3xZjK2uK6eqhpBw4MAB7Y+G1mo0ZGKYQoxDa8J4QwB0AuM8jCAirqwqO/915/u83ZbHvvZ4leElyxrinK+nhGcS205ERDWwUqzq7bfsbl1w8fc5LXrrAIiM3fSfX/2vqrBgbedFVT3IQCQ8tQmre+g2snu6abPYns3Nx7Bw9ZVXLi8vPqt/ctcfDi675JIjKW4BOORgIYaFBBY8LACHWj5evO19u/vl6KiFcsW0WD5O/LRYNq2O2WpvwX7kjW9caohf3J41D3XSrNdtNL80S5GJNkJPq7Kg2+3I7ltva/7Kr/5y8+FHvlLueXRPvX/fU/XC4qKOqcY2d+n3f69/x7U/nfzQrstj6lXQAGviP4RAlHT5zN99anXvE0/UnawlqqqCNFC+OImAV5yLo424RUQIdQ1hmWaryduueWfytmuuS2CIleX4njgGaQEVWvTHy9+1ytc1UTbHwvNP6+233zFMTwxHMdhSjb9vlvdm0UZjS0Rw3qMhYPVRzAzvPTKJb6sqQljCOfkODlTXNVHWZDQY2fXX39R76sAzodtsSwh1jch24K/7RX+mocZtVHkzo65rzGwy7473m6aKqSIiRJHHOXecXk/vj7LtLM4f1l/82Z/vPfDg58qJ8gakZhwyC3du+nb6xRb0cQy+DYwg1ONBJii6piEJgrixp4giIppgAx787N+Xv3Xb7/S/9o0nw7YTyhsiTUN3H1stnpl1pPQzVCFr+OQnEXaZ6TCOYr+wuKhffWxvXZV9a6WpzM21xCeJSNzCxS1c3JxcGRI5Ql1x8LkX9B/v/4fit3/zdwcf/IM7h0eOLFvenJsqr8BZBnccK1Y/NNFrU95SRkDdbTR+AdzfYLYIxBj0ypEBbJ/ruAsufJ276KLX+507X+vaeS5Z1hARYTAY2qH5Bd2/76nwzSf3hfmlwypAnrWE6XAxpuhzBnetFKMPTI22WQBk/HZmR7No9B7A7C2M67t4HzlAqqqkrCqr0Gmtsxc9QGIgjRKJkxjBWQj1dHWST+bg31suRn95qsrP+pZSAOuk6YXg/kzgShAHNgRqhCAi4sSLCPLiR9o6UTe2uLQMKwT7PN79/tHh8PGNKH8qr1mPb8q6SfZOHO8CeYuZnSUicxgKVtm44ehk44tN6LWMlwIxZquILIB92czdu1IMvrCOc53hDzbWHTIHZ7u09Sax8CaHez3OzjeT1xiWiUg22YauYrIs8IJh+3E8Xok8MhwO59ecL6ezwJINfpBhL3NoshN8MaluKYTnx4NO/RLGkJOtzl+Nz23cGgvqDPdOGa79X/he6FSe9ap8B7QlW7IlW7Il///kfwBhKMkd9fhg1QAAAABJRU5ErkJggg==", [6] = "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", [7] = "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", [8] = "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", [9] = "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" }
+local players = game:GetService("Players")
+local lp = players.LocalPlayer
+local run = game:GetService("RunService")
+local on, failed, lookedAt, last, cost = true, nil, -9, tick(), 0
+writefile(CFG.log, "=== slayer markers started, place " .. tostring(game.PlaceId) .. "\n")
+
+local marks, known, there = {}, {}, {}
+for i = 1, CFG.most do
+	local d = Drawing.new("Image")
+	d.Visible = false
+	d.ZIndex = 19
+	d.Transparency = 0
+	d.Data = base64decode(CFG.icon)
+	marks[i] = { icon = d, alpha = 0, size = 0, speed = 0 }
+end
+-- the numbers: one picture per digit, more of the same only when they are needed at the same time
+local digits, used = {}, {}
+for n = 0, 9 do digits[n], used[n] = {}, 0 end
+local function digit(n)
+	used[n] += 1
+	local d = digits[n][used[n]]
+	if not d then
+		d = Drawing.new("Image")
+		d.Visible = false
+		d.ZIndex = 19
+		d.Data = base64decode(DIGITS[n])
+		digits[n][used[n]] = d
+	end
+	return d
+end
+-- who somebody is does not change, so it is read once and rarely again
+local function slayer(m, now)
+	local k = known[m.Address]
+	if k and now < k.till then return k end
+	local race = m:GetAttribute("Race")
+	-- not all at the same moment: many reads in one picture would be felt
+	k = { till = now + (if race then 20 + math.random() * 10 else 2) }
+	known[m.Address] = k
+	if race ~= "Human" or m:GetAttribute("Civ") == true or m:GetAttribute("NPCName") == "Civilian" or players:FindFirstChild(m.Name) then return k end
+	local root = m:FindFirstChild("HumanoidRootPart")
+	if not root then k.till = now + 2 return k end
+	-- only slayers who fight: the ones you talk to can't be attacked, also when they carry a breathing style ("Ominous Slayer" was marked, 2026-12-24)
+	if m:GetAttribute("NoTarget") == true or m:GetAttribute("StaticDisplayNPC") == true or m:GetAttribute("STATIC_NPC") == true then return k end
+	local breath = m:GetAttribute("Breath")
+	if breath == nil or breath == "" then
+		if m:FindFirstChildOfClass("ProximityPrompt") or root:FindFirstChildOfClass("ProximityPrompt") then return k end
+		if (tonumber(m:GetAttribute("LVL")) or 99) <= 1 then return k end
+	end
+	k.root, k.human, k.yes = root, m:FindFirstChildOfClass("Humanoid"), true
+	return k
+end
+local function find(now, from)
+	local live = workspace:FindFirstChild("Live")
+	local list, seen = {}, {}
+	for _, m in ipairs(live and live:GetChildren() or {}) do
+		local id = m.Address
+		seen[id] = true
+		local k = slayer(m, now)
+		if k.yes and k.human and k.human.Health > 0 then
+			local p = k.root.Position
+			if p then list[#list + 1] = { id = id, root = k.root, far = (p - from).Magnitude } end
+		end
+	end
+	local gone = {}
+	for id in pairs(known) do if not seen[id] then gone[#gone + 1] = id end end
+	for _, id in ipairs(gone) do known[id] = nil end
+	table.sort(list, function(a, b) return a.far < b.far end)
+	local now_, has = {}, {}
+	for i = 1, math.min(#list, CFG.most) do now_[list[i].id] = list[i] end
+	there = now_
+	for _, m in ipairs(marks) do if m.id and there[m.id] then has[m.id] = true end end
+	for id, s in pairs(there) do
+		if not has[id] then
+			for _, m in ipairs(marks) do
+				if not (m.id and there[m.id]) and m.alpha < 0.02 then
+					m.id, m.at, m.x, m.phase = id, nil, nil, math.random() * 6.28
+					break
+				end
+			end
+		end
+	end
+	return #list
+end
+-- where it belongs. The third value says that it is outside your view
+local function place(at, frame, view)
+	local w, h = view.X / 2, view.Y / 2
+	local p, seen = WorldToScreen(at)
+	local to = at - frame.Position
+	local dx, dy
+	if seen and to:Dot(frame.LookVector) > 0 then dx, dy = p.X - w, p.Y - h
+	else
+		dx, dy = to:Dot(frame.RightVector), -to:Dot(frame.UpVector)
+		local long = math.max(math.sqrt(dx * dx + dy * dy), 0.001)
+		dx, dy = dx / long * 1e5, dy / long * 1e5
+	end
+	local over = math.max(math.abs(dx) / (w - CFG.edge), math.abs(dy) / (h - CFG.edge))
+	if over > 1 then return w + dx / over, h + dy / over, true end
+	return w + dx, h + dy, false
+end
+local function number(value, x, y, alpha)
+	local text = tostring(value)
+	local wide = CFG.digit
+	local left = x - (#text * wide) / 2
+	for i = 1, #text do
+		local d = digit(tonumber(string.sub(text, i, i)))
+		-- the picture is wider than the step from digit to digit: room for the outline
+		d.Size = Vector2.new(wide * 1.62, wide * 2.43)
+		d.Position = Vector2.new(left + (i - 1) * wide - wide * 0.31, y)
+		d.Transparency = alpha
+		d.Visible = true
+	end
+end
+local function draw(now, dt, frame, view, from)
+	local glide, fade = 1 - math.exp(-dt / CFG.glide), 1 - math.exp(-dt / CFG.fade)
+	for n = 0, 9 do used[n] = 0 end
+	for _, m in ipairs(marks) do
+		local s = on and m.id and there[m.id] or nil
+		if m.id and (s or m.alpha > 0.01) then
+			local p = s and s.root.Position
+			if p then
+				local to = p + Vector3.new(0, CFG.above, 0)
+				-- softened in the world, not on the screen: turning the camera never leaves it behind
+				m.at = if m.at and (to - m.at).Magnitude < 60 then m.at + (to - m.at) * glide else to
+			end
+			if m.at then
+				local far = (m.at - from).Magnitude
+				local x, y, edge = place(m.at, frame, view)
+				local size = CFG.size + (CFG.sizeNear - CFG.size) * math.clamp(1 - (far - 20) / 180, 0, 1)
+				if not m.x then m.x, m.y, m.size, m.speed = x, y, size * 0.55, 0 end
+				if m.hop and not edge and m.alpha < 0.05 then m.hop, m.fresh, m.size, m.speed = nil, true, size * 0.55, 0 end
+				if m.fresh then m.fresh, m.x, m.y = nil, x, y end
+				if edge then m.hop = true end          -- not in your view: it fades out where it was, and bounces in again when you look there
+				if not m.hop then
+					m.x, m.y = x, y
+				end
+				-- the bounce: a soft spring, in small steps so a slow frame cannot shake it
+				for _ = 1, 4 do
+					m.speed += ((size - m.size) * CFG.spring - m.speed * CFG.calm) * dt / 4
+					m.size += m.speed * dt / 4
+				end
+				local want = if s and not m.hop then CFG.solid * math.clamp((far - CFG.near) / (CFG.clear - CFG.near), 0, 1) else 0
+				m.alpha += (want - m.alpha) * (if m.hop then math.min(fade * 2, 1) else fade)
+				local up = math.sin(now * 6.2832 / CFG.bobEvery + (m.phase or 0)) * CFG.bob
+				m.icon.Size = Vector2.new(m.size, m.size)
+				m.icon.Position = Vector2.new(m.x - m.size / 2, m.y - m.size / 2 + up)
+				m.icon.Transparency = m.alpha
+				m.icon.Visible = m.alpha > 0.01
+				if m.alpha > 0.05 then number(math.floor(far + 0.5), m.x, m.y + m.size / 2 - 5 + up, m.alpha) end
+			end
+		end
+		if not s and m.alpha <= 0.01 then          -- faded out: the next time it bounces in again
+			if m.icon.Visible then m.icon.Visible = false end
+			m.alpha, m.x, m.hop, m.at = 0, nil, nil, nil
+		end
+	end
+	for n = 0, 9 do for i = used[n] + 1, #digits[n] do if digits[n][i].Visible then digits[n][i].Visible = false end end end
+end
+local count, busy = 0, false
+-- on the picture signal: WorldToScreen only works there
+local conn = run.RenderStepped:Connect(function()
+		if dsGone() then return end
+	local now = tick()
+	local dt = math.clamp(now - last, 0.001, 0.05)
+	last = now
+	if not busy and (not on or now - lookedAt <= CFG.look) then return end          -- nobody there: two looks a second, nothing else
+	local ok, err = pcall(function()
+		local camera = workspace.CurrentCamera
+		local frame, view = camera and camera.CFrame, camera and camera.ViewportSize
+		if not frame or not view then return end
+		local char = lp.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local from = root and root.Position or frame.Position
+		if (frame.Position - from).Magnitude > 80 then from = frame.Position end          -- through the Demon Eye it counts from the eye
+		if on and now - lookedAt > CFG.look then lookedAt = now count = find(now, from) end
+		draw(now, dt, frame, view, from)
+		busy = on and next(there) ~= nil
+		for _, m in ipairs(marks) do if m.icon.Visible then busy = true end end
+	end)
+	cost += (tick() - now - cost) * 0.05
+	if not ok and failed ~= err then failed = err appendfile(CFG.log, "ERROR " .. tostring(err) .. "\n") elseif ok then failed = nil end
+end)
+_G.slayersStop = function()
+	pcall(function() conn:Disconnect() end)
+	for _, m in ipairs(marks) do pcall(function() m.icon:Remove() end) end
+	for n = 0, 9 do for _, d in ipairs(digits[n]) do pcall(function() d:Remove() end) end end
+	_G.slayersStop, _G.slayersState, _G.slayersShow = nil, nil, nil
+end
+_G.slayersShow = function(want) on = want == true end
+_G.slayersState = function()
+	local shown = 0
+	for _, m in ipairs(marks) do if m.alpha > 0.3 then shown += 1 end end
+	return { cfg = CFG, on = on, left = count, shown = shown, failed = failed, ms = cost * 1000 }
+end
+print("slayer markers loaded")
+end
+
+-- ===== AUTO BAR =====
+local function start_bars()
+-- bars: plays the bar minigames. Read from the game's own code 2026-12-24 (ReplicatedStorage.Assets.UI.Pages):
+--   KeepBarOverLine: holding left click lifts the bar (4 per second squared, 0.92 per 1/60 s of drag), letting go drops it. Outside a round the bar is 0 wide
+--   FishingCastMeter: a fill runs up and down at 0.95 per second while you hold, letting go inside the bright part is a perfect cast
+--   FishingReel: its code cannot be read; it is built like the first one, so it is steered by what can be seen
+-- It only holds and lets go of the left mouse button, and only while such a bar is on the screen. Stop: _G.barsStop()
+if game.GameId ~= 4127666953 then print("bars: not the demon slayer game, not starting") return end
+if _G.barsStop then pcall(_G.barsStop) end
+
+local CFG = {
+	lead = 0.04,                   -- seconds from the decision to the bar: the mouse and one picture
+	castLead = 0.02,               -- the same for the cast, where only letting go counts
+	brake = 0.14,                  -- seconds of speed that count as distance: lets go in time
+	slack = 0.012,                 -- part of the bar where nothing is changed, so it does not click all the time
+	least = 0.04,                  -- seconds between two changes of the button
+	look = 0.15,                   -- seconds between two looks while no bar is there
+	still = 0.6,                   -- the reel: nothing moved for this long = it is over
+	log = "bars_log.txt",
+}
+local lp = game:GetService("Players").LocalPlayer
+local run = game:GetService("RunService")
+local job = game.JobId
+local on, failed, last, lookedAt, jobAt = true, nil, tick(), -9, 0
+local pressed, changedAt, mine, busy, played, kind = false, -9, false, false, 0, nil
+writefile(CFG.log, "=== auto bar started, place " .. tostring(game.PlaceId) .. "\n")
+
+local function button(want, now)
+	if want == ismouse1pressed() or now - changedAt < CFG.least then return end
+	changedAt = now
+	if want then pressed = true mouse1press() else pressed = false mouse1release() end
+end
+local function letgo()
+	if pressed then pressed = false if ismouse1pressed() then mouse1release() end end
+end
+-- the other systems leave the mouse alone meanwhile, the same way they do for the limb training
+local function claim(v)
+	busy = v
+	if v then if not _G.limbBusy then _G.limbBusy, mine = true, true end
+	elseif mine then _G.limbBusy, mine = nil, false end
+end
+local function child(o, ...)
+	for _, name in ipairs({ ... }) do o = o and o:FindFirstChild(name) end
+	return o
+end
+local games = {}
+local function find()
+	local all = child(lp:FindFirstChild("PlayerGui"), "HUD_Stay_IgnoreInset", "Interactions", "Minigames")
+	games = {}
+	for _, name in ipairs({ "KeepBarOverLine", "FishingReel", "FishingCastMeter" }) do
+		local holder = child(all, name, "Main", "MainBarHolder")
+		local bar = child(holder, "Bar")
+		local other = child(holder, if name == "FishingCastMeter" then "FillBar" else "Marker")
+		if holder and bar and other then games[#games + 1] = { name = name, holder = holder, bar = bar, other = other, movedAt = -9 } end
+	end
+end
+-- everything as a part of the bar's inside, 0 is left and 1 is right
+local function read(g)
+	local p, s, bp, bs = g.holder.AbsolutePosition, g.holder.AbsoluteSize, g.bar.AbsolutePosition, g.bar.AbsoluteSize
+	local op, os_ = g.other.AbsolutePosition, g.other.AbsoluteSize
+	if not (p and s and bp and bs and op and os_) then return nil end
+	local pad = math.max((s.Y - bs.Y) / 2, 0)
+	local left, wide = p.X + pad, s.X - 2 * pad
+	if wide < 20 then return nil end
+	return (bp.X + bs.X / 2 - left) / wide, bs.X / wide, (op.X + os_.X / 2 - left) / wide, os_.X / wide
+end
+local function steer(g, now, dt, at, line)
+	if g.at and now - g.seen < 0.2 then
+		local soft = 1 - math.exp(-dt / 0.02)
+		g.speed += ((at - g.at) / dt - g.speed) * soft
+		g.lineSpeed += ((line - g.line) / dt - g.lineSpeed) * soft
+	else g.speed, g.lineSpeed = 0, 0 end
+	g.at, g.line, g.seen = at, line, now
+	local gap = line - at + (g.lineSpeed - g.speed) * (CFG.lead + CFG.brake)
+	local down = ismouse1pressed()
+	if gap > CFG.slack then down = true elseif gap < -CFG.slack then down = false end
+	button(down, now)
+end
+local function cast(g, now, dt, middle, wide, fill)
+	local speed = if g.fill and now - g.seen < 0.2 then (fill - g.fill) / dt else 0
+	g.fill, g.seen = fill, now
+	if speed == 0 or g.thrown or not ismouse1pressed() then return end
+	-- lets go where the fill will be when the game hears it
+	local left = (middle - fill) / speed - CFG.castLead          -- seconds until the right moment
+	if left <= dt / 2 and left > -wide * 0.4 / math.abs(speed) then
+		g.thrown = true
+		mouse1release()
+		played += 1
+	end
+end
+local function step(now, dt)
+	local current = nil
+	for _, g in ipairs(games) do
+		if g.holder.Parent and not (g.name == "KeepBarOverLine" and _G.limbBusy and not mine) then
+			local at, wide, other, otherWide = read(g)
+			if at then
+				local sum = at + other + otherWide
+				if g.sum and math.abs(sum - g.sum) > 0.0004 then g.movedAt = now end
+				g.sum = sum
+				local live = wide > 0.01 and (g.name == "KeepBarOverLine" or now - g.movedAt < CFG.still)
+				if g.name == "FishingCastMeter" then live = live and now - g.movedAt < 0.25 and ismouse1pressed() or false end
+				if live then
+					current = g
+					if g.name == "FishingCastMeter" then cast(g, now, dt, at, wide, otherWide)
+					else steer(g, now, dt, at, other) end
+					break
+				elseif g.at or g.fill then
+					if g.at then played += 1 end
+					g.at, g.fill = nil, nil
+				end
+				if now - g.movedAt > 0.5 then g.thrown = nil end
+			end
+		end
+	end
+	kind = current and current.name or nil
+	if current then if not busy or not _G.limbBusy then claim(true) end
+	elseif busy then letgo() claim(false) end
+end
+local conn = run.RenderStepped:Connect(function(_)
+	local now = tick()
+	-- the game changes servers: nothing is touched any more, only the button comes up
+	if now - jobAt > 0.1 then
+		jobAt = now
+		local ok, id = pcall(function() return game.JobId end)
+		if ok and job == "" and id ~= "" then job = id end
+		if not ok or id ~= job then games = {} job = false end
+	end
+	if job == false then if busy then letgo() claim(false) end return end
+	local dt = math.clamp(now - last, 0.001, 0.1)
+	if not on or _G.dsMenu or not isrbxactive() then last = now if busy then letgo() claim(false) end return end
+	if not busy and now - lookedAt < CFG.look then return end
+	last = now
+	local ok, err = pcall(function()
+		if not busy then
+			lookedAt = now
+			if #games == 0 or now - (CFG.foundAt or -9) > 1 then CFG.foundAt = now find() end
+		end
+		step(now, dt)
+	end)
+	if ok then failed = nil
+	else
+		if failed ~= err then failed = err appendfile(CFG.log, "ERROR " .. tostring(err) .. "\n") end
+		letgo()
+		claim(false)
+		games = {}
+	end
+end)
+_G.barsStop = function()
+	pcall(function() conn:Disconnect() end)
+	letgo()
+	claim(false)
+	_G.barsStop, _G.barsState, _G.barsShow = nil, nil, nil
+end
+_G.barsShow = function(want) on = want == true end
+_G.barsState = function() return { cfg = CFG, on = on, busy = busy, played = played, kind = kind, failed = failed } end
+print("auto bar loaded")
+end
+
+-- ===== LIMB TRAINING =====
 local function start_eye()
 -- demoneye: steers the Demon Eye of the "Demon Eye Recon" mission to its marker, with the same keys you would use.
 -- It takes over whenever you look through the eye, and lets go while you steer yourself. Stop it with _G.demonEyeStop()
@@ -3879,9 +8178,19 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "ce123aa8a7"
+local VERSION = "9c3bcb790e"
 local NUMBER = 3
 local FEATURES = {
+	{ key = "xparry", page = "extras", icon = "parry", title = "Stronger parrying", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "defense" },
+	{ key = "xread", page = "extras", icon = "feint", title = "Read feints", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "defense" },
+	{ key = "xtarget", page = "extras", icon = "target", title = "Only my targets", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "defense" },
+	{ key = "xlimb", page = "extras", icon = "dodge", title = "Escape after a lost limb", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "defense" },
+	{ key = "xaround", page = "extras", icon = "circle", title = "Quickest way behind", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "behind" },
+	{ key = "xstay", page = "extras", icon = "chase", title = "Close the gap", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "chase" },
+	{ key = "xopen", page = "extras", icon = "lunge", title = "Skills avoid blocks", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "skill" },
+	{ key = "xpace", page = "extras", icon = "quick", title = "No combat slowdown", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "speed" },
+	{ key = "xslayers", page = "extras", icon = "slayer", title = "Find slayers", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = nil },
+	{ key = "xbar", page = "extras", icon = "hud", title = "Auto bar", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = nil },
 	{ key = "all", page = "", icon = "power", title = "All features", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
 	{ key = "defense", page = "defense", icon = "combat", title = "Defense", default = true, home = true, spends = false, binds = false, chips = false, sec = nil, needs = nil },
 	{ key = "defkey", page = "defense", icon = "key", title = "Defense key", default = true, home = false, spends = false, binds = true, chips = false, sec = nil, needs = nil },
@@ -3924,9 +8233,35 @@ local PAGES = {
 	{ key = "attack", icon = "combat" },
 	{ key = "missions", icon = "mission" },
 	{ key = "training", icon = "training" },
+	{ key = "extras", icon = "extras" },
 	{ key = "settings", icon = "settings" },
 }
 local ART = {
+	["i_extras"] = { 26, 26, "iVBORw0KGgoAAAANSUhEUgAAACcAAAAnCAYAAACMo1E1AAAE8UlEQVR42u1YTWhcZRQ9535v5nVsUjGptKRdpbio/duKKHXb7Ap2LU2RuNAEqiAunE7cuWghMVpsKequiOhW0IUW96IVCoJd1lJb0SRm8t687x4XM9NObeYnTSpd5MLj8THzznfePffe794HbNmWPb7GM2fOmKS790GvzucAcFNZtUD/d7y+byGJJDU3N5eOhrC7vmo7RZSCBQ1KJhppMSu2lSt/jMSxmxMzE1kb96HJtQEuLCwcSDwcRaExJiGR9BDSOCBriPi9KHhl6s2pq/0IsgcxI+kXzn30YsIwIYMDnplMMt0HKHfSTGrv1lrft5GTTidgKeTBQvL1yTde/a69z1ocrFtMkPRLc+eftcAJwTMDVgwGQQZH6LyMgXAEipXOdeclyCjSgBUjVmLROPbphxcPk/RuMfiA50jC3Tk/P18eQmnSEPYCWJGUrAlASlJwIBC6I3DUgEgydpVfiAIrZrq5iOzC9PR0bk3P9/ZctVo1ktoetu9mxB6HZ92IteMS5p5j9fJfceWzHKuXYe4945IIgGcO7d6GbXtJqlqt2kCyAoApjiKgZLIeAUuXqeIFrqdKD42Wh39IlR7yAtdlqhBrxxIAMNAJJkR8GgBqtZr6kmv/SQVKgOG/wf8AgNNpSkCc3l6p7AdxmqbEvDux+7weUWrty4E9N3iBcJAMAPKs0RCAnGRw+IaLdbLuM6xTKsIpuMmiQzQzEmBz7d78nR15IHsk5ESJIkV/QqIABwUXWBGQtnZv31KBFShCgAEGUoS42sbZFHJyJ2EgGeQShGsgAhmCSVFAGuU3Ak0kQFCtNQhmTgZJUY4IaJxGgwbTfHDPSQbHFx50IKG95i45RYIiaSIOZnkOEYcJvgPAHaIcMiML+IJFfiXTy72yeH3kSHd6Sued4cX42/JI8uXw0PB4lmeg3VMnz3O4O8xsqFwuP3fP80JaTrG4vLhraLE4svRU+NPNRykWGycnmckaokaWdoR9Ln93aXnpdXeJLc85ZCQPmtmQuy/X6/VfDHS1IjXPc0b5wtKOsA/EiLk1YKB6V6nBZSXpMh038bpDF2kMJkQBqaQbBr6dlsvPr9ZXf3bpfZBjBmZuDC5FExMYjpN0aJOylWaCA5IiSYLaL0FShKOZrYGGppcAQQy0MYeeIVSXWtlqaGar5MQmZetdkq30p2yliRwAwqEIgpk62ggCGaE6GepUq9CLaHcmj6wIdxZSilDzBAsS5e4SoOYaRsHWW3g39fgyWFNjoJyWSgRQlhRt49DdEYLFAnDQe8vgJpOzgHDun3r9GoRzchZu/T1GUqWQNNbTlRAAklC+DaHRbK27S0xn3RKMZ8yu3smXXsiYXbUE43TWe0mqKCNUFEV+u1tX0rMTHlb5FGl7Hk0nrAqJW3zy5seTk++ttk6h3p6ThFqtxpmZmcyhKy4PkhIIsceEFg1osEms0ZOYWZTJZEqo8P3Jk7Or1WrV1irIfaevTz44/5Jcx+ShgHm21qTUMW05AHtg+oqA6ARJimUQJZHfnJqe+rbX9DXQ3Hpp/vwRRB2FcRfB5G4XO/jpolaMFhRuhSK/8spbMz/2m1uTfqAtgJ8+P3v217893aPEdrZb68GLqcCQNGKR3/ah0o3JqZmV9vi54Xpz4sSJsJnfSgbF4zq/MrFWq2mttO9n7edmZ2d1r2fesi17vOxfn91HwthCTrkAAAAASUVORK5CYII=" },
+	["i_extras_on"] = { 26, 26, "iVBORw0KGgoAAAANSUhEUgAAACcAAAAnCAYAAACMo1E1AAAEVUlEQVR42u2YvW8dRRTFf2d2/fxsJyREUWwIIXEaokQBBAWCCjokAh0U0FEEGrqU/AmhShOlpwlShBChpgEhOkCgUDlOREICSmzl+b3n9c4cil078cf7cgwNHmmLmd2ZOffeM+feWdhtu+2/bRr2Q9sa5ft+S0nyjllgO+ykR4ZdT8N4TJJtN1n+61mKfBrFBuQjWF+KbLwg+A7jT9yU1LEdJKVtg1sDViy8TFGeweEoUoNk8ajtCQb3ZeSC5JtEX9X+gz+urj8yONuZpOjWwpvI75OSQZ16q16TElK/kAXsCTIC6AtNHfiqnwfzXpyogN1/iVR+gOiAVoCsfjZNAYSYBJbX+pt9YeQWDhkZ73rx77uSfugFMPT0wdxcE3wGZakCpryHp10DHiPoT2Cs7nurgwrKcYqURHK9Zd+Y2PrbLcDVVpgDU0cwx8CdGljvUIGJ6SKL3c+I6WK9WZ/wKgd3SeEIDyZn6wMXhvUcKJ/BbvTlGCTkCdA1Gprlyb3f0tAs6Fo1PmhuypGf6md1D3BjYwQNkBoZ15tEztHcc5LIOZRyTIJBYiuhMN7rbZ9wlUOJfb1JhlgmLRtpueKcH3nff5FtgOsTjofrpqrvCBIh1CnOsR5PG87QSJlmFHC1PHjqobWKOE2i0NwQrmY9bnD2UFPV6S0zo4JL65ap5CELP1GmjKAMHIlMENJ8BVerzponIXJ3QBnJkTxEop8DAlLEfkxwYR0jMkJ2iaKcZSx8gp1AIlclG+I03TYoPA98RL5mmslCoEgXGMu/I8WzdSZxH7oNGdZqoQkCd5gsfqUVPmdy/3Eo1ken24GyhDzfQ3Pi1fVsaEDr3jSTxYu0s7tEzyAVj8+5KlcWJA7Rbpwilp/SXqg9V3um8vFp8nwPMbZYav3yCCmM2oHIBdqNU6R4qD7RYSc5F0nxQxrhd8r05RrnSk+Qcx1zlube12gt/oy4RMkxclWciynSCE8T4xtARDK2Bh2LUTgXARHTCwhXhFYkeAqCq40MVVFylJBOYi2BMwTEpLWqxtZOS8mq4C6t0zlJ4O56dXAXqV3n5bDBXP0bOreFkApwAFUyk5Jr92X1eBhVeLet2Fvm1spTEXucMC7s8TpDMDi3AkSNDs5eIQ1SSgsRcCjJOE+39RsZ53EoEWGo3OpQbANceafWogFltzrgExSe4/6D1yk8Bz5RjQ+cu4K5NTTnJKX6jnqDpfvz2MeBVp+CMwEZWfiYfc27JA7VJzv2JH8iEjwJ/oMHy9dX9x3Wc5LUReEbAgGcg8s+pzgBKyTPACubFHJDSMgQIidxVYcPt335cjbq7StISl669w72e5gS1O1d3do4JJQC9CxSA8Hj1T3DVzR18Eq/29eQ99bFV1gu34bwDCIfsojcqmouId0i5V9r377vt31v3eRB356i1TgGYQalcQaVFBv3sQsaus1COa/p6dYwN/5h/21kO/yvJPt//GXabbttB9s/tnksub2YUlsAAAAASUVORK5CYII=" },
+	["n_extras"] = { 64, 24, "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" },
+	["h_extras"] = { 96, 34, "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" },
+	["s_extras"] = { 120, 22, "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" },
+	["f_xparry"] = { 132, 26, "iVBORw0KGgoAAAANSUhEUgAAAMYAAAAnCAYAAABUgzd6AAAN60lEQVR42u2de5TVVRXHv7/7mBkglOQhjICiieUjURBLTE1AJVs+0GCZmvgqzWppDy2rZWjLVpqlJppmpomJmko+lmlqKiqhZpTyMvGBj7FAh2HEed3f/fXHfE7udfr97mtGZlz89lp3Xebe89j7nP347n3O7yKllFJKKaWUUkoppVQjBfaP1nVvpiuS0mZLg4c1/u/fmXQ5Ukrp/yk1jJRSSg0jpZRSw0gppdQwUvpQ62BWXiGorylXAdO+8US8iumepqSeV0WL3t9RfzaMjFH+Yg0eIOovAqbUr40ikrSzpKGSlkjq7C/GkUtQbGcMu0iaIGmspLyk9yS9IukfklYbAwgIh7UYUkqbH2UlhZJOl3QZuvW4pEMltfYH48glGMUnJV0i6bMI4VMbBvOC6VPguzEIt74/hcaU+iWdglF0SNqX6PFXYzj9Jvl2oe1RSdNKJOcDPKMaIumbkv4kaYWkPSpM7oMySVdQQZve6Nsb8/To1sEmki34AGQLeiDLVcCnekmPSVoWk3f0ZL6aecvFGMb5KHoHDP9Z0gJJ6ySNkLSXpBle3z2JMI6KJnEPYxiMzHdJCX/BizYucoVlhI8b28G8KGauIKFt4Mnjz5n1eAxM9IwSnE9komhUw8ZWKpvjL4pZr6T25eYp18Z3gsUSsri5r5W0WNIwIkWHWZ+4dbPjBiV0yJcxG7PeJffAN4yBKH6EUSyVdJDX5lpJH5XUZax7A0oSSqojF7H5RhwTIXPUAb0slHP9BiPURubzc6BSYwcY+Ea8Uqlcqh7Zm81CR2WSRgcdt+TvDQmbVIzZEBneukoYRjnZ3kOZ/IqO5S9gHQNJLYZHv33cPIMZp61MmxBeVKUsIkrErU/Sun0EnWgxa+EbeWj2psA69whKZfV+TTmStAVGILBgPcbULOldqgl3ExKzKHkg6QoizaX0/bSkhyU9yPu2kr4haTmJ/HBjZKMlXSjpaUkrJa2S9BxRa6qJRi6CfJkxH5b0ez4/U9LfJf2Lhf8ZvAeeZ99R0m9ps0rSs5JmSTrKjLmQzbAVt4GSzpX0FDyukPQk82a9tb3cjPVdSeMk3U/x4pwEBxUn2020+zayvQDf10hqNF7WGcIcSTdK+huyrcTR/cQYcz5mnvns+dXMcTttvhLT5hra/EHS9R6veU+Wg/nuIUn3sR8nSXqE1y2SGmg7VNK9tH0Y57wDvKxgX/8i6QBPbrc/pxKJXkDHbpQ0XtLNhscvefyVjBjvSnqZhe6StD35xvdgVMZIuhDk8zHhbjLv2/A+kkTe0blshvDmA+g/FeUe4fE1QtJOkmZL+rGkH2KEITmRG7tJ0m8knWD6DpX0LZT7NMP7HpIeIIw7Gs4GvYTsom3eyDgSZzDJ47ERB7C/pC8YL7afpN1N/8MlfcrwVir/sLL9B4WbZdoNQ2H2J3l9B4PfG4P3aSS8TJV0oKT2mHlew9HNNnKVa5MnYto9vgRH4xLpOeb7J4l0e8C7cLY5E8E/Z8Z6HePY2nx2AOu4J8bi5rna6Jaj49iHRjPH4lK5XlzyfTGN61CK3STdQ515Dgx00bcDq17mhbvnEH6RUa6Q9w7DeDOG0S5plKQ7MIIuxnpI0p0ohQiLP5B0jIFHbYzdgWKfgEe+34T7AryP5t8Nkn6HYjko8jTzN2MUjuf1Rq4MyjmJ716VdAaG92/6HIEBunDeamTfh81sNfCxFFnZhmIUT+E5m2jTjjf8vpmzgb63STpb0slETQe99uKzgjdPJ2s4m+/WmzFLtcmBDjr4vkiEcHs/SNJn6B8RRR3vIa8WD9q1mHU7ns9vxyhd3wYimdvnL6JbTjdaiPiPc+SQNXO2VQOlMpLukvQ1Bsgb4SbjhZ6Q9AmEb6Z6daqH7U6TNIU6tRPUQbR6FnMmUGYKnu4soFsnfBzD2DNRxNUGAp3rheqsiYBnSzqE10Um8aqXtCv/nsG/XUXkcuQ7Cq//JmNlvfGn42kdpt5f0pWSfo6sefg72ayt7d8AJNydNfxlQkHBvy7hxrmMaHC0pImsST1zHmmgyHKUfxaO7jpJ34HXek9x7TwRY/wTIx6PQ/ETer/N14myi3CoGdbYQfK9QQ9ZnNwDnl5kYyCN+ywHJJqA3PsyRh39JxgZzkS2rKS1tD0So7zIQOlsuYppXCUhI2keinIDns1teBdCPsR5have5L1x8gmfu4TqIiLB2yxwAaWLEHgRkCbLRr4GRHL8flzSx7xQWIehXmUqWwu8NkN4P5C5ckCAuaYMvQpMGsRAm0MMpn2FCHQQ0GSIkW+spK28vjm8/EnA1TdQJlVQoXJQ5XzDZxPRy40/CuULGHcZRn466307MC6E/2Ex8jnHczoRdC3RP65oYds8bwozTp5J5FOBgdti35srlNvB85skvUVutwbn7PKKLQzk29UY1XXw5ZzFT0kV8j25EpJlQeZI+pGkr2KN7jBmFPDhzAQBo4QqhFPsR43VhjA/zGzQ814pNWOUqAjfw8GWgdlcB1uKJn8pxjiAMcZ7vMxGBRhohogRVxHZ1rTbjRAdR1uRAK/zlG8pITxnKirFCoskTRiH5bPJrEneJNUTwNqTY8YKS2DrvDGGjNGRzjJt3D7dQz6wDca7H/s2w/SfX8OxwnozR8A6+Do1ijnd2iw1ZX8Hvd4xhZSqDcMpkrOsV4Ani/HALpxOruEAKvByDpl6czGGL6v0dd5YHT04NMvFGHHG9K8vkxRnMMLXPc/mIElbQom4zTvHqOZWQBTDx2BPMVtQjoUYsaj4LCQSTucgtlxeUzBooFhhmxxl0ZuBbSLZfoTCiXN4S2o42c54+UeQ4Mx9PbZVyEyJfS1rGIPAvs/ELMidWNzImAMYn1zy3FnhIVYbXno04+5lzjMsTnWL1ELiqyrvZrkFXWsUcweiz1rD9z4J/d4wsq8hdDscHHnKUu4coxoq4oWHEIU6jeK5NXmb6DcNoyjyt60UTeylE/mgxHnN9QZdTJR0oml/syl+hDU6haTv3jboQujLrcZwx4NKuiqBU3FVqdvwMEdj6Y0ki1djFO50cqXp5xvATELWaFV2oUwk/a7SNREINxQPeATVJlcNexDMWauiPYEMXXjdecg2kMLBYTGHiKLSFSDvzpwpBKYakyXRG9LLd8Qcn5dRtRtEwnuIuZH6qDkHCk3kc6XvnZDtg7rk6ZDGcqJERK51otGRW2twZpXM65DNSwYunkJuU4/sV5gT8aojhvPSh/PqwJtvYfBaPe+Xm36rCaMD2MSzKOctY/NkTsZ9COFw45XkNOMZ4zw2sh0PGCJYKyVbe0peMHP4hl4wTqDLlP3OQ4k6OXc4EBnGxhicU7T7yCv2ZayLqUC9DG/jKArsZBLM0PAQ9uA2qihHTmdNxsCDO8+5kDYrTEl9tLqvWqyk7j+AvjmPl1JrWE0btyfXwucgDDrCcF/0bhyUGrPAKw7OhV4/5+TmUTbuZN67MZiRRKlCBc8gJValLHavx/vZROx1osmzBlOvQ0lcbpJhUxpNmTJnTs7zMZWHFg51lpjvtzZYOcvCHspG58wVgZxJyAPP8Ot45QzGbJZ0LNCwzhy2jSWazPPu9URmE2ap+8Jb3lTIZlCd2tGcywQmEXf8DemBYayhzDkco5AphsxhP3IYwgLD3zj4e5FKjduLrcz4pdawmjbO2O6F34yJaPNjdC5pzAxrlee7gR6E29L0G2rg7RVUsOpM2+2Q+QLgeraSqOVbTyfKOR34NJZB28H0z2CF7xjLd8nNXBT2cIRsBh65pGuuCbdrYu7FBESeKdSepyJUBmN8XN1XD1q9asNd4Et3oGPvHr0FJLNVISf3YxQQTuL0tIBRXkrFTeaArt2M0QRun2nwvHAOy1HeN0z/XxhFXlEj/HOVqJlAyoPNWcINpornFPN4St7TafcUZy3bs/aBV3n7o6mg+WtYrGCdrZNzSfhCdV/7ydPvbg8hxI3pIPkGDizzBibaqDLflJGbPAd2HOMehmN9jdzmCQoPkal09foPrmUSbk9GvXANvtgLbXpKS9X9TIo7fT/IcwTRJnhOpkDt/Wy9fy1iR2Okm3pNKo1sgXEyk01CfmIfP2cxm0jq4NQB5tgg9H9wLVfmOW/7hF5gLL6Y4C2yMSW10Jw22pAbJeDYwJRO/fnj5vafSy/EXL9WDMafQrL2pvecyVyipbt2v8BTviiGR/8Z5mKMsijhGng1lZmM2bNizG3kuGvnkXf9PxPDS6k1VIVtbMQ6FqNwSvirCn9ToJCAZkqtqdWnRiL4Eq/9JKB+gb6raZN4jpR0jlGr9wlLbGqhCgUIq6xKFKuY13mIc9R9b2kR4XYQf+9iroosBrP69/6r4THsYcUl9Da/YAyyUrnt9f9ijXue1Mat5wnkX23kgdaxJJ1dlJq3UMWaunOOMUCmZ4GZG4CP08xF1YAo3F4qguWkzfph/GHkMz7VUXI8hg3O9NEjugNMxNuyn//+8ShTgbSQ9IxNCPUc4pio+DObNvLHO8rBus3RMJyC34ABbEc5OqKosIIk/xbjYYp9xONydT93IHVfnCv24/V8ibL1AAoW9wJLN8Wz/26fXpX0a6DTCJL3duDyY1TlVpV48i/9tXNDDaaMuzEmR0l/zKG6CNfgPTXZV2s42JznbIyBfiV/7Ty3mf+ES4RHaY85TCv2A6MIylwv6W/Upvefc8j2wRra58BbY4oRxUpzvs3ZMJJumYbqXzAl+pD+fythH61XGLOn1RR/UkoppZRSSimllFLqGf0XlgeEPwM6jtQAAAAASUVORK5CYII=" },
+	["d_xparry"] = { 148, 22, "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" },
+	["f_xread"] = { 86, 26, "iVBORw0KGgoAAAANSUhEUgAAAIEAAAAnCAYAAAAo5SujAAAJW0lEQVR42u2be4xdVRXGf+feOy/rtFJaKh1seQSkEQVLoaU21UIrFB8YlIdoQ43aApoAhsQ0tkZreBcQoYTEIGipIgqpFcVCgQLpw9IRKLS2vGRqOwScKchAKTPn4R98m6zsnHvuufMwEz0ruZl7z9ln77XX/vZa31r7DBRSSCGFFFIIgf3R09VZWOT/RFrHjH//e6kwRyEFCAopQFBIAYJCgMr/2HzK5nsMJP143pHlBIgGQLhL/dRhWIAgqOEhEk1uOMpAFm0gi57VVzDcgVCpsshRTqRHw2wuJ5k5vQR05FgEe38mMAVoBZ4Hfg/09gMABwNHA88C/xpkIJQGexOmgWAkcHyV9vuBPcAuAaA0DLyCM/BI4CGgQdd/CPxELj6sUScZB6wA5nj31wGdOefp2kwDVgNjZavTgWcGaKuSPuFQ2DsNBB8DHs54Zh/wFHA9cM8wAYLzYD3Ah/S7t45imQNAaGwS1kmcnR3OFAB6gDbgc8BWgbG/dorNs4cDu+v0UHVnB5EGjKoo/QFgulzlN9SmnGHkwK9M5mgb1OEFgpQdU8rRh1u0yQJArwBwj3bzGVpIPFdeTcdY1+4GXlVI2Q38UdfjnHP3dQyAjwJXAO3ABq0BVeZYrw0ziaFz93cAmzSpucDJMlgDsBS4S2HCxr1yCoEsp7DlwLSNUph6NXZt7yVm4fuzASapD9fnYmBHipcpp5BPO08Hgi0C1iRxglcNCEpen6Rwq7L57b6fByzStb0eeU+8zChKAUTc3xTRdf4HYJW+LwM2aqfEwHjgMGC7lEo0qFPkgxrj31XYcmLidSCgBRnt8fofJT16FKZKdWYSCdBnjNUHvJnCN+xCNeuzz7hkPx3s1Me3ZVxFj0ZgBPC6fgfGNol0Cs04PV5f1iaN8hQh8FYeQprHaKPU8SgN9ldvYoGHukTIfVDg2AE8CVynWJkYN9cKzFdMbgd2qv1TwJUaMzF9O6B9S27xOY1xt7jMO3V4gOOk4w+M/g3Ab3V9scaqyOAzNM4z0nMrsFK7PjYbahrwiHjVI3LlTn6m6w9rZ48AblSfzwNPAxca254kXRao/5Js8hddn29s/gXgXum1E9imDfudWmudp1j0thDvUD/DuL49wD8MEErAbcD5Xh/jgGOl6MnaJQkwFbg9ZcwPq/0pav+22Y23yFBWzpJeLSluNysjmJ3iOmd4uzYELgZu8OLsQVrgMzWvtabfz5h2B5jvMzUv575PBT5t7h+o+e0DfglM9HREQD1F3/+ucL0UWJIy1wnyIsuzOEIlh7EmCe1jgAu89PEKKdwokPxIAOjTgl0toFwIfBw4Evgp8BXjWt8B7gOeALo13kUy0gnAN7VbIuCr6qtXY76hNG6MWbwwR7ELoAtYr8U80tz7m/pv17XTpLMD/h3Ao8DnBYBmAfkYhbFQukYp6WmProcCRKzdO1F2deT0EoGgUzq2AYea+T0hXdoFuiUmvN0HrDFgeas/7xNMFRFMvBJqYJTYB1wDXG7Iy0HAi4pHAfB14Nd6ZizwsgzWpx3UoXSnRa7LyrXAZTLSGuXaJYWiydKnG5ilcOAAuQh4F2jS96tk1LAKuYyk5wqNFQJHSTdnn8eAT+n3z4GFpo8ntbMD4FyFkjPEoRwITtSioQWdrnu98gSPq91D8gqJwHSESCDA9zUXNO8JWgMH0j+pzwat32bPY71GxvsEFep7+aRPCn5ZxrGp4XQRwUTZwpvGbaFdO06KOkO/ZGLfcSKZR8hrOCOOVZs27Ta3gL8QAJq18Nco/rXWmV5WUtyti7PjtUPd/J8T8Jo0xy4TNo4VCPKeUWwSAFrkDe81oaFZxa+9JoOy0mj4z24TKiN5gjuV6q4XADIrlpUaBYqy6gEvKhSMAkYDt2p3dshokdyVS/ValB9XkwP195Pq68SMcwBngINlHOfunzZVtEQ76w0Zr54CU5JxrU1zcZ5wWY455ZW9hu0H4j1Z4StNx7K86O2q2Tive6k+a8VntmcV9fKkiCvl3lbLZZUVt1d4BMhmCaGAE3us3LHtLi3oKrk2V6JdJWY7B/hejUzGzxrKWrAhe/1OJHi/Gd/NqVHchzrOCGz+nvRDr8DYYKH4wUJ5UbeJZwP3a7O9Xs0j5AkHI9Vug+LuUhlihgjMdcYtBQYEc2W0ZlOBtDnwaQJArHazzJjHp4Cx2yN9U+R+nTGP1m7sM+cHA5VXFGoa9XuxeE6zKRCFJozwXzhUK8nrJV79Ybk4yzSllOeq3QSR0FVeIaquOoFjsw0ibDsVE/uAHxtmvVFxKtb9K5Ue7ZcykRB5lHHvTqEmERhEGi9I2SUvCyxOp28rJDXpmZvMzmSQ3k34p/JuN+YijeXmFIrcnpBxSDUY8q7s0aeQfLq4zwHiIueZDO0xcaP9JpQ2ZpSZU0HgKlWhd2pVUscXm93eovTNeYIbDRs/R2XTNXJJ7fpMNyTLIfMQEaU/i3EfYowcGlK63JCgkWLFz6q4NNUYq57Tttibb+KFr6WGnB2jOTwqXR/X+BelVEH9/uyGClN2ZJzx3FajTwL8SjWC81VwWqkM5E7d26zNURbXWJ/lpdJA0KCFbNbfFtNBWYv6O10vye1fJkMtkUtyYWY88Fm5/slq0208x13GjR6mvl4Q83fjjza63qyJNhpUH6q21xpmXZFx8kiL2rtya8XMtyS2/V2Tko2Qe51rClTdpr8m9eH+2tA0Wtcq5rQz8PRoUJZVNh5pHfCAdHTcp03ewBXxPgF8DZgnb1sR+ZwnvlLVS6Zxgg65eVd52+JV0AJxgW2G2fYa77BAC/VFuc4GFUle0GTWmf7maTfN0eJt5r0j6sN5752FwNTgE/PMauXj4+Syf6MyarcB7dqMer29vlnzdf13eQy8JA/0AHC2QlqrQl+Hnr/fcJ1tnv12mTFvAD5iqn0YT7fJ6BGZGoE73/iSCmUzBdY9Kh/vECGcLA9a1qFVu9LEzlqHSEPxzydD/X5BtZx3KF/jKg+zt6gGvB61ikVBygubcY029ig4Ni9sJl4ql6QcdZa9XRelHJVGVY51bSUz8uYT5wSjfwwdpYApMu38OfnP+LaJvOPeai+y1tLDt1Xg1QuSlNQ5lw0qGcSwVpElHIQXPv1+4pwvs1brPxzgWzuD0S7LNtEA+s/qNyz+76CQ4p9PCilAUEgBgkIKEBRSSCGFFFJIIYMh/wGsLPa214ztEwAAAABJRU5ErkJggg==" },
+	["d_xread"] = { 160, 22, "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" },
+	["f_xtarget"] = { 120, 26, "iVBORw0KGgoAAAANSUhEUgAAALQAAAAnCAYAAACmP2LfAAAMiUlEQVR42u2cebAUxR3HP7O77z1ACIcggkhpjFFQBAUFRVE8IiQacxmvisEcJGCZonKoKcsoFXOQikcwKY0IMYqKJiGo0QTxjgbwwsihCAYjRMFgEBB5x+5O/njfjr90zczOvgN4MF21tbszvd2/X/e3f8e3exaykpWsZCUrWclKVtq9BPbL1o1vZSOSlQ5XuvXu/7/PuWw4srI7lQzQWckAnZWsZIDOSlZ2QCnsYvLkzecyEGZTlJW2BnQgS24ZkbCdAFfKpiQr7QnovEBWSrjfVsCuBUYZK70KWKeFFO6BdGqgsc30awNAB8ZidgKOAYYAvYAGYDWwCHjLxOLlVigXAnsDT5i+vwf8XAAv7iFAzkv/4m66iNtdv0ICmEPgYmAK8LGIepuA2cCVwOZWgtr1txXYSzI07oEe03nCOqA/sCbTr3Ush3MFeeAu4JcCc9Rq6glcAjwl4copWJPAvOLkyUXE7DvSDVZ7r63mIQBOBm4GlgO3RCTK1Yxl6h3iNmwz7rc7TL9CRMclYDpwnqxkra7NB14D+gHjge4KP44AfgecpHpBxKCFpm0//k4z2TmP/UgCW7kK0JYj8gD73b+X8/rwF3A5wWCECW7W5SpTgeN1bY3R3ckQGJnKEYl7qUL/QYwcQcL8BBV0yBuSIC63aq1+uRRzGwnoEnCsQo1G3V8PfB74m6l3EDAPOFygPg6YAMzQb6JiJAf2HsA2E1JUWoGNKUKVtPFYGCMXWqBNwAfeJLh7JeB9L+6vNMBpQ7Amvb+nscvp3Z/Y0OQTNQrPSgrVSin6d7q7OWgygHLz011j0Oj9Js5AuH67au43m2uu7Zbo10XGtAHY3pqNlYs9izRRYK6RwLXA68CFEtSt0K8ZEEwEHtPrLl2fAiwRe7FcCV9dQpjiZJgDPKq27pQc1lWdrnuPAg8qcfUXiutjlOou0Hs/YAzwMLASeBX4LdBXepwNPK57K4G5wMGS7aPq07V1RYRHudTIdmOEXE6Hb6idYzTGOX2eDzwCDFe9AcC3ZUz+LplWAE8DkyL6n27m4XLgQLX5OnCZAX1X4EfAUnnhl4GrgCM9HYd5yV0InK/7KzR+S4BrgT4GrGn1qwEmq69lRpZHgLFpNgN9C91FLiEQcJcBDximwbqQJcBCASIUCzIA+KcstxPgbWAm8GXTz97AdzSQ34yRzQH3feAcc/1a4EWzeCaYvp5SspqLcMkIqGPN9SsNEFy5UJPxZwHCls8Cg4GjRSn2Awbp3mHAdUC9oSEv0Zgg0OGxNk6u4cCpXl+9gE/o8/7ACzI2l0eM1QBgtOZgslkoY4ChxkCcpUUN0Fv99wQeAkaa9voAVwusH/fmzYLKn1c3xkOBM4HThIejK+jXV7LcD4zz6vVRHvewjEsi+eCjfaAad8B9znOxfiz6or4Xgc4aeDSpJbmLPlJ6vl7OzRcFxgEV4tHr1U6Drp1u3PRewAlqLxQAw4RV3KS6jfo8SfTjffpellzj1dZK4I/AFrXbABwCfEptXKfr9dJzhAlrhilZLsm93xoRBrgxXSov+K65t1mLYBHwjq51AjYotJsCfB24x7j1SZLBuXwXijQpLByla1s1RiHwM4G5Qb/5hzzRSoG5aMataMbxSs1rk/SfKs+8RPUOBm5Q/WUJ+i2WxzhDYHZh33Tpd7nGoL4lIUcPhQFuQP5TIR7d5G1Tdzbt5o0XuFTCjtMAujClTpYtKpZ2E79cirvwZLxZYCOB/dTeBrm1pB3HwMhVA9ytnOEzGricAeTLAsDnFHqE5v4RauM+TVKt2h5v+hpv3P+TwNoI6+LkvFEW9jlzb7EW67Emf7lDfU8EfqFFci7wvPQJPUto56GTwrehxpv0Ay4QAGvVz1HKmUbIIuaNZ3F46ScPW9b8flUWfYYMTqPujZeRuyFBv9FaPMdJjrwMyBTpN0117jTGMzWgi15m26UCxVPn0TL1Ebt/m4CbzOTO8QD8kRTJ4QyziEYoFgy0ql2Zp4HIp0gSXV+WOnrAJEYBcLuSmILiyH8JNIE8A8C/gd+bcRxn2v6k6esOwyQkbTgEEV6wYMb4Rck0TrH0dMl9oJG9b0xo+TbwFbELa4E3tGA7GYbhh7KcXRTqTYuJ+Y9TuOjmfAtwil5HSMZQ4zUohmHy9XtDnxuBfWXILtPvy551Tx1Dr5ci3fV9cAwz4K4NMu3UK660rjQwbq9sWAvLWQcpvMif1PZ+8gJj5BqtRZzdAv59m8nUQ70XjHcKDLW3LYbHnamkJ1AMO1Bu80jd36AYNaxwViVMYGWcZT8P+Kn6IMIYxSVNAfCS2IKC0XmgAWqTEna3qRUYEPltHmD06axFFVe6V9DPLcR7FTK5mH+QdL1K1vm7WjiJzIsv6FvKLF1Ho4BD9blWijteeh8lWA6oK7TyiUnIaMUZj20KD1xbYzWoh5gYbbFHI1EFlUcMNxt6HG5U4vq8YrxQYDlBrxoTlqT1HFHz4353lBijgQLvbCXUJ4sVyFdoa7vHQ5c9gxYa7+y8SU3C2GC2sVcCr5iXY4xWyeJXwl8gT36KQtK1pk4nMWgz0+ApKhG7ywhapzimu1atS6hqgF8r5m5S/dva6cyFWxy3GT5zOHCRUe5uE3+xE467zjSynCE2oSWewwdN2bBL55rx+APwJc3B41UYDh+Y7xjrXqvYumzi+5ExfPY6A/ySPOVgLbphameQksoFMfNi9XPtv6swY5ji+GcMN31mmh3pXMT3GVphdcp8R8v6XQp8QcH6QiVSDaq3VMAvtBOgc/IAT0jBgQK0C2HurXIjgzY+mzBX8bTzHqeahHZhFZ6jwVjKIQJED8W0PYwF7WZAcpZCsKYWGIlnTZuhXPwQzelY4Psea+R+94wsfll1fyL6r94YviO1AWe9W5R+PRW2nClv48K9ucCPPV690JKNlW3K6jdI2KJc+zSat7ivl4V0Fnyd6m/3FC+aFxG7QcWIHUV7PWrr81aTlO2v3z5J8+m/NIejkvoOE/qPk81tj29Scuj43b3NplAazxEY+s7FsH0VyiyXtXtWOjYo4Vwo6zfPk89nUdz1UoSRWKmQqEZ9HqZ+liqM2cfoaAG9ViyL2xU+R2HffPH3L+g12gNilH4rpN9wJd9/BWbJSM1S3ZzaW1stD+0UXapVvyBhVRS0MzdGA2M7ctugBfGzgfe7Wr0KHlPSw+xIdomwhA8Cb6quS1xmV/E4WZ3ps2BiREyfTq7O3m97G526RQBylpHTTdo9KT2Hs5K3KI/pxIcHwPbVJsQc5TfuntusmCMQdo6QrZeRuUfMQpqshLHOxKwHABtFxYUReUZBPPQMg4/+2igZp9AjENthjz3E6Zc3PPjx8r5nC/Rug++ilpzlsKB+TQKeJG5xkIC6RVbjL3I9Ueeh7zcZ8mbPHa7XQLkBXcKH+/xXGGrsSY/jLsh7zAO+pXrvmgw7DYOwXBsATsc3TZ2NwA8MBbnIS5auEagdh4o5ixAoOXxZrjYUd74qpedwbbwpSsxl+4Hm4VWxT2O0W3i0POICUaJf1E5aYGRzm1Jus+sVbyxcn+uBE0XpnSjvtwL4lQB1tbdRY9mJiTIon5YXr1Gd1QoPnzAbMXH6rdJu4h2y9ofLM5RkkZ/W5tYHaR4KSPqjmVyKgz876skKezB8Mc3nAFyieJF3kGhHlxrJ1V8LppvGbgLN50IKVSTLSU/n7Iwnd24SkxIqrj1IBirw6ETaQL804XG50h/NFFIkDnmP7gnM91KMgP6Rz2LMbh1eGwWv/7IH1gsE5qLq3twC5iCu7yDiId1yjDezltl5nyvMqbz1sirV0oihGbvQO3Zrj1eG3mk3e368HDF3RPDgOZOchXLrtpwvq+2OED8kMNv5KKfAR1r97FHU0NuIKaVdOIV2enC1nCBAmGCxihGU2IVyqdtpPkPhmJU5stbVWOekvsMKlrQYkXs4l95TrICb/KmGey61cuzKKWQstWDucuZszDU0H+xarWtDFcs6w/GedAoSjt+2hX7F3e1vDKLCoX4RJ7BeUiyZ20kPkjrZhhiqCYH5dnmOfAd5it2dqTlNLx8fb4jzfn0njvduAejQnP5aoyx+q5iOqbIaO/uJ8CVKhgqiOX9D80GcjvDEtpPvMVGOh4puzGuc14iCu03xc64jPIXeUf59tLOoHv9Jl13hyeiuSgw3QYf/S4suAm49/3/QbJcGc9qkcFcq2/nwMZz8LvavSu9HPBtIB/s7OMcgbYlI7Esd6f9BCh3wf6xLmWztEnoEVST2WclKVrKSlaxkJSt7cvkvGOYOY1CJkisAAAAASUVORK5CYII=" },
+	["d_xtarget"] = { 160, 22, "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" },
+	["f_xlimb"] = { 170, 26, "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" },
+	["d_xlimb"] = { 154, 22, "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" },
+	["f_xaround"] = { 154, 26, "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" },
+	["d_xaround"] = { 148, 22, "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" },
+	["f_xstay"] = { 102, 26, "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" },
+	["d_xstay"] = { 166, 22, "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" },
+	["f_xopen"] = { 136, 26, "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" },
+	["d_xopen"] = { 156, 22, "iVBORw0KGgoAAAANSUhEUgAAAOoAAAAhCAYAAADXuzc5AAANhklEQVR42u2de5RVdRXHv+fcyzADDKABWmo+EHyACYIICKbiAzKXaAGZorlapqWrl5nLfIbmMxN7KWWmmaiVoaiAqKiRgo+QEkR8gFkpGTgMgjgz957TH35+tft1zn3MXNdi4Oy17ppzf+ecffbev/3+/c4dKYMMMsgggwwyyCCDDLYJCOyXZc8szSSSQQZbCAweMeQ/x2Emjgwy2PIhM9QMMsgMNYMMMqgF5KusY+OU887gi1uB04q2EucbZeq97RhqkGKc8oy3uBXIIuqkzcB4K+Ajgw6mvrGkRkm9JdV50TXg003SNZKmSerqd5I7Sdd7Z0kLJN0vqWdSR3wLpDtnjDTspHxk0MGIGuKZ95T0hKQGSfMlfc6cC4mkh0g6l/vmSFqMEhU7UUTqIekwjus6Ad0ui8l5EbSz8ZFBjQx1iqSPMXa8pF0l/dWcDyQ9Lel2Se9JeoGxCCVydWvo1U5OuXLG40cJaVvoRf1SabarlWMPT2gM0h93il7ks4HrQhOx0p4ZGNxp9FsZOF6LJhJWgiPpmbtJupioOdncW2s+SvUfKu1N+PjlycDOkdULn16rC24uY1XukC0Nafen6Wwpvct5eIspOCPve1UlY5qhOsWaigH+RdJISSdIuh4GClzbJOmUFBzW6H0jiVMmPy5xX3tq5ahETRp5RpszxhuVqAVDYxhJDs6XQVDi2nI4/HNFSbsj86WS2hJS4lrxUUqZKlW0Ug4iTpmjQgo9UTt6KGk8lpqvsEKnmebAbOO1WIa3dhuqS1tHSNqLlPdH1D0nSprOeSekbpJGM/ZHFKebpIMY+4OkwZKO5vt9klbzrE9yb7Ok2ZL+7nn2nUjl+hMlFvOJEyarv6SPS1ojaYUR9i6k8G9Ies1cf4Ck7cFXMLiawHUs6eNCSYvMfc7zd4GnA6DtcQzHPdfJIKJ8OFjSWEl3QkspHGkKGEsaJmkINHel9BB8RDXkI0D+AyVtNnJ393dHRwqSnixhRA2SxkBzV0mvUiJtMLLai8xtpaR1kr4oab2kmeaagZKOlNRX0nJwbCpjrO7enpIOlbQv48slPUoQSpuvnSQdR39mKc9LMsRRzGsXZPSoR8MIZPUk/E+WtIOkP0t6MAFf1V3fk/j7IESukzRc0lBJS7i3gHE8jBHuKGktqdkCJuMHki41eC+RNE7SyZK+YcYvlXQ4QoxxCjdK6uVFwV6SNpoJykHHWEm/hLZhZgKuobZ+SNJ4U8s9wd/tjNfbJOkssgYLX5Z0E5PRhgHczXPk8fBdjj+ODJokXSDpp4y/KelXKN7MEjhCz/BcujZHUj+O94EPoeitNeJjGvP0UaN4g5kbd+9kSbdIeoz59Ol1MngWei2sxDn8je/nSzpV0pXo13jkNBOcF0i63MPxIk5odUoW4sbGI/vdE+4/WdLz3nw1o5e/8NL1e9DJAuP1XHOih3cWtvM+NNzFs78l6Rxk6uAm5iQsZ6hhghcs0umdBFHzQTKb81MS1usiSe96qUwLzHyJ+na8pJfxUA/B4EQmbCWe8jxw7CLpZgzpDBRqOBOWS0mx56Gg+9D9LODJRnN+f54do3Q9JM3Fc3cDz/Yo6Ol4yjnGuTRyTXdJ96Lc12Bwh1G7O2cjUx4EXHePpO/BawMTmobjUK/Ot+XA2SheyPVfYbLX47FrwcfF8PEsyhtJmuBF9kkc32DqYT+a7iBplaTPStqb8mkREfRcY1xtHE9lnq6S9EPOTcVIX5d0hKQBkq4lOs4oUTe6eZ6FocwgqzmawLKvpN/jqB20EoCmo4ujMLDNkj4j6UzjMG9Ah+dA837o4PEYpJPJJq6fhmEfBD9F8A0zzdmKDdUVxkfjBR+T9BIPvZ1rJmGAbSWaPm7ppg5FuhfjnAauPhjgfTiCaxnfj/t3xHjWwtwqSX9iAps95XUCWSPpGYzgQM4diKdcAs79GR/NffM8o6qT9E2cxGKMogWFG4BAJ6MAdzGZr5Aunm2UzTq93pJ+jbJeSPNtEopSCQ7fkf6W9FnwfCOeebPJLmrBx6k87zbkM5HvraSFh/P8RxJqschErVE4qZXwfh7nhyQ0expJ5c+XdDV8XIyujSe6vyrp2/RNjqCsSVL0GCOrJ2s4U9JT6Ntx4NkNA7RNnu44kWuR3XVkJhERWDid0ymljoGWZWRuLfQP3Fw42mZIuggdvQidjEmNyy6V5hMaLDGKEpn1uJC0Z5WkPfC8c8s0ELqY2iZnUp5A0jukbG78FcYbGHsJz74rk3sjRr02pSZxac48otEhOIcJpMlXouCjeO7h4LFKVoeQ5xm63pL0T4y9G2PjeP52kq5Ahi7tDyUNMjjduemcq0cmR1SBIyla9Dbzl+eeVrMsUws+9jaZ1L+IBAPJij5F9L6DiJFLaaps4rox1MB7S/qEkUXgNZtmYUAN8DMAQ9ws6TQvY+vB8UCjP9ZB5qHZBZkQnRT45pOpHYhDczr7HpE2b4ztAUnfMenzSJMJXMZ9Efd0wQH0QebOAOeCz83PCp7d2J5mUsRkHsUDrqfGdALN8/eUMoYq431bzUQ4T/s+AigmKGSeNHqipB+TrtxMSng+0cmvSdwEPsJzxzA2gUg829SxV4PzNRyHzFJTi0dvztR9Dvpy7ZFkHrabt56Jlqmf36W+j4wx9akQR1pHvmieUfCWEWrFh2vUrCeCf9WUKZ/n2ttTGiFufoZTj+8DLa8jj7SNGK97XdrtjAGd5127AdpyKXJqwKEFOPjIlCIhzicwhuJk53SzYOTtZFfP3z6mgXmh99xmHEGdx6ddPou8FYF2dX1PgKA1RFC7DlRPsT8Bz7umTMgOqhy3xrwUwzqMOncKivEy6YM1Vvf3BTqqg/Hcg6hrWzHY4Xix3qR0xQo6bj6tTVx/CXVKHZ7VLfG0JaTmxSpxtFTSCTTOIKxgGStoBw3OQd+KoY4nio6V9BydyyDh2Y6un2GkZ9MYamJOlqXQ6691u6bhBkoFK5c8125MyT5aOOeyhtCUdgVJH+FckyefvOkPuFq3L+feMU5ClIYTsQu3EpI3a9mharSlM0z47hbQryDyjOQzmnx6FZ3XY71F71qCbaIsIPefjQDGJtAeGyN5GMGdw7n50DmXuvtM/XcXldqx3fB5jseZaOm8+zoziR3BsbECWtzSStE4h6CGfGw0mcbzOM6D6YjmyHKUENFCo9yDwfcTYxBHVrAn2Z17jfSxF02X9XyaobHJ65VYXWg1PJ5kMpoW0vGjOPeEkUsbpZ5bWmzh7xTwLjHLOwF1diN0bDB0ra/1nmvfyIbxaUGRQ1MDdcET3W92LcWm6xuV2FBQbjw2StFG1LsFge1GVB3EBLyYEm0CUwu4ptdKomxMWhwxvpbatxp6nce+k4k4lOMxePtjJP2GjmbaornjsRyOAWUaDM5b9ycNHUPN1lZDPgZ4WdcMlPjrKOSslEgWmyWiZu65gMh6OiVMlPBWVuRlIa5suJnjW7l/EAZyIdmASqS/14HrZMqokTime6ltnyYAyCvPZqLfQ6lBvwC9rhP9DOvS/egFfBrZjaaxZxtUUcouqKp2V/mK8DVSoOfwZjKdKyfcWdw3DmbfMx27wOsCN3oT4sZ7JKTgbtylJqfRiFpNVO1PvfyQ2aGT5IUXQlMDqYlL55ZSl/Rg8bnZNBfS6HVrrnb72RtE+Lf4uxAP+wBe+t2ETmbgGeo/KsSRZGwhafxicN/B/T3N+Vry4eT6O+jujrN+23sxQAlGdhXPvBwHOx1lD70mSj1jXRN4vQzD6UsqvYxIeZnR3yChjg8xxBOh9SyWhh4hhX+MTnyLeV4Xrr2LzxIcQoFO8OMmc5vK8tVQ5LEcvTrDy4i6m4CnBJ7r2vObSSNRcH8Xj29Uo2BqOXn7GISzKGFn0lOmMG+kTmxF0Zyx9aIruBnhhkTVEdQSbyKEZRVmCsN51grqaMfHEOqVVd6eZUvvIpNOhdDQwKQ1mw5nP7q3/U0XbyFRSiVkYKNtORylXiToiefeGWd2N3MzsoZ8BOZT5N6hOOkFZV6+cHSOJWV+n0i9hii+gYAgszNpNQ2lJL0bhTwbwbHY7C0vtzOpH53+PXHiz+mDHXN2J95AMrBmnMIw+NyAUS/z9ri7JtdRLCvmoP9JdEvezqSlpMih2ayyo9HF/+PD/mZSZ/txs3ALed+yFnRsCbxUQ8NBGP8r1J6FCtK2oIqN8+WCSdyBfkcpZxKYLYorMcw9qDVLyaoWvKnSHzfLJxCT9KaJSrwREHtvHSS9iVDujYuk8ZznSKrZoO/TVwl/uZSaKwlXZDbAl6o5ciXWQyvFUe6dVH+zdy35qCdy95D0fa69ikhdyauMccIbUnHCW06l5iXuoD4UU3gsmiUZu9RVMF3f0OvD+HQlvRnkX1tOFyua73w7fx2gWOZ72lhcxXhH3mcttuNXHIpVjscVvAlRiSIX1P53UgsfEh+BWWtdQermGlC3pfQIqpFBsR16V+zg+7uFCmwhrw+2XwZmvTPu4K+bFGvxiyJ5ZZBBOjTTfOlKE/HnWyGPzhDf1gcvQ7TQK1Fn+3GzDLY9iM0y0MRthNd1+t+3vPRh16CZoWagD2HzSZDwywzayv5rRL6D5UgGGWSQQQYZZJBBBhlk0DH4N/Gk/UIiWRKpAAAAAElFTkSuQmCC" },
+	["f_xpace"] = { 162, 26, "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" },
+	["d_xpace"] = { 158, 22, "iVBORw0KGgoAAAANSUhEUgAAAO0AAAAhCAYAAAA1ZyxAAAAOg0lEQVR42u2cf5RVVRXHv++++YEOjEgOooC/MAnFkh/yQ8EVAolooOLvNDGzFH+kC63MVJRWhculVJZUIoFJWJplppkKamYkohKiomIBqWmgMsrADPPu7Y/5nNqdde+7d4ZBB71nrbvee+fu82ufvff57n3OeVKe8pSnPOUpT3nKU57ylCdSwf549olnco7kKU8dMPUfctB/vwc5O/KUp+0r5UqbpzxtZ6kiZ0GePkIuYPRhVtpCwiA/dAzI0zZHcWEKXRG5Km0DmSpSr5+nmPzWjiv6oHQgSWmjBEXOFTVPWVOYka60DftQQsk6S9rI79L7NK5tpjtxPm2VpJ0ldYlpNJC0k6RdjcXKU558JLajpDslLZS0T9xOBb8Lkr4s6SZJuyXQtVWuC5K+KmmFpLckzUK2r5N0jaTqVrRVMJ83M66BGeJCBfQk2taBqGMlrZL0S0MTMMg/SnpV0g0mv5DLap5iENyRkkZJqo1RRrcIdEOZzpE02YOvWwOJQ0lfkzRDUh9Jf5H0uqRhkqZKukLSAPpQbKVRGsVTl8HIRKzsxfbUkzh43ImVtqthwhZJ35M0WtLfJV1MnmN+wVPgMAFGZKEretAm8BgQZ3gCD76EKRY4jLF+ce8KMYYprc9pdRZNPa7+MAV2+WO0vPDbKGach2IGnmWlC2L68Q4rWylBmAvQXIkC3W54WPSgaDFFBnxjUI0RKEk6W9Jc3neTdKukBknLTX/jxloyaMD6r/W8c/JfYWhKntzsxfhqJZ1IW6UYf962GbVFaR3Tm6lwi6TTJJ0naYOkYyS9YYQtiOmMTL7/O42u5OWHZfyDLAKf1R8JE/pVyhDgKLWivZInvGEGNFRujKHHm6zz0NzOdH4/KlJWGCfk0xPybWpupc/ZiB9blLTIvHtL0ufL8Lg5Q2ynaJ6ItuLqK0nam/aeQY98GS61d/S4kor7S/oh+WdL+hvlmo2lqpR0BDi/XtLDdNSuxOXoHNN2lDSU749I6ilpIqv+M5LuNfU5ge8vaYSkHkD3hyW9FOP8F4BHnSS9CK2NkvejjlckrTFCeBj97QzKWCTpNdPnauotSFosabNpexBWdrmkdeQfTF2PA7FOBr49FqMQjm89gWR94NtinkhSX0m7M+Z/ShrPyrVe0n2SVscY2DpJ46hvLW7PWi920Rq6vqCwbozr0YwC6eakRtJTKJXjUY2kP8PfE4mjLJP0+4TdDZe3j6R9KSf6tUrS8/BuJH17DEVyY+gOpO8t6WVW/v3grS8vkvQucZ+TKbtc0t2GZpCkg9CTauSoxDg3QTNS0hDk4UVJD0l6My1wVW6fdhMCPh/Bu1rSr4zCusH2YYCDvPLTKONWpTQ6SdoDJ38DEHy2x6g7JZ1qYMQMSZd49T0GMwIjOM7PuRSf/VYsoOtbFQK+J5O8mv7OoS551voi6pCkXTAUAg6tNky/RdInJU2S9Gt4twALPIVx10n6Of0uGqV1/D2FQM1O3mrSDT59g7F8lz6fYOjekXQSyubm7Wj42t3Q1Uv6nKR72kB3rqTrkRWXbpPUlAHGFiTNQ8k+I+kBj0eX4IPuZsrOos3AE+wi/fmmpDMNH2/h8yQWggeY8+7MZYhCzcc4unSuMdoXSvqB56YMRR53N2XmAcsj5KmO+vvRtpORt9ClIzy+XEWQrFgOXQQpTvRMSQcyCdNgaMkwvUbSb1DEa7FMoxDcaXwvYZHK0R1u+tNEOzMJJgxn8jYh/FOoczz5a1gN9oYJt3u+ih3P9/kcS5+a+X0wCvsUCuj6O5LfR0o6BMTRjckZagSwAZjkW8eN9MNCowbyrqHv00EQca7B7kQrOxNl7SNpsKTLjf+1BdrzQApjJY2h310p35W6D0BYPibpCyjLZOqfR/kS6CUL3XBJP0JhZ8KjU+nDHkYxy6WNMdB0o+HRbHj9Ldo8BzkKY2IZLro7FQMjyp0v6a+SdoDuXdOvbkZh/4DRHgvqO8xzkQqm3LWUG0ZEOsJ4DqbM+fAmQM6n8LzK4nGEpAeRvT6SzgDFpm4rVZRR5AEoVpOkGz3hd1Z2EhO8AAUTMO18Sb9lohdh/cvRnc4K6xhSg5D+hN+LYe7XEYqZKH5J0rOS7ofuH6wqcX5kAbj1HMI7AmsoSceZFSLEKveXtFLSUSiagLG7SjreCEIhJlAUF6CxwuUmcpgnrKEH9XoiPG8gvE54lnrBmQBoPMrQLGO7ozf5d8H7TvB2DnSrUIILMH4/Y6skC92FvJsPMnI8WgNELmTcwUji0Y+J9ErSEwj6YCDlUs+dcEr7OM9UjNUtuDUCxgfefE2CzyuJ1zQamXsO/kUx/vV8lE/IwTjkaqCkJey+vIai/gu05NKBGNsHJT1J3itZ94IrygQ2nsQPuACBGQHcsnh7DN93lvRtsxL3gCkHQDcqI52Dqg0GTjqocA9QcE9844W8G8+qOBvlbUrwCVwUfC5WciJKuwMT1yjpDuNrRBiUBuMfbYFmErC3tUES64fdSNlO9DmMWTVWYoj2QjBuok/rDPx3SnoX36spvw5BPwpLLuYwQuj3NkK/P+/78XloRjrn6vwCmkrGtBTfrEcb9yidAt/HvFUxP8+zMnVJMQJdTB0744cnRWaHkf872qjm93voQO8E3/lO07fNGMj+oBEnb12NnjlZbgSiH4N71Bv3aHF7nD2uBH6OxKGeK2mCFxHche9jPXzejIJvzEjX4An0Zt41G2VuMv2qJTB1KvBnIs8SfJGlMUEd932BKXMuiGJPJmGNmegCFjIwEx6aYElNynHOQkr+WhOdj4PyARDvGGD5oUC/aZIuY6LlBUbsccAAwXNBReEXFySd5ZVtYB5ccDErnRPKdQZGlowhUjucPnJ1+jC1XJlmD2U1lzGeddT3egz/SmWiyZtM3yLPBZJnUCMjzw5BdAednMdzB5//TjsmXM6ndYw/DeH5rKTvePtob1P5VSjSLkx4HX7QRBO8KUc3wetoBcy34fU6U9e7xsIPJIK3GCt8F3VHCZBrLRHIHsCUcby/2VOAiH66flRQvivv6mNOixW87YBiinBFGbaglmE4R+Ov9yIINtzbwywa3jmD1cvwTCixQ0hd8Vl3wtrvi39dQYArja7KGNsab64Cs+J09NTEPNSaOXP869JObUSGN874TEP+LmKxOB70lRoHKKe0zpquwH+T8Skbefc0n6MR9PUI8zvmu1pB51aeWoIPJdoq4WdGrLBNZvXYgDAPx4foje8SxYzPKdZPTYTweHzGRYb+cegmYrwaeUL8X+cfO1RQbzbT3cZ7T/qxNVcgrd+6EON0N22M9GgOh24z7fcDRYgAm/D/I+ZhA8pcz+d6+LoFX64cnePHK4Yndq7GEYMIO/CJOdevlXw/mt+N8GAPYxiDrWjDbXXGnXteo5ZDS8fR5gjkrSzfggSrEJqVoBLLPsuE3N0RsNtRvE+z6o3A7zkKR/zjlEmj6xtzM2Q+ijoAyz6ZgTiH/kvA3P3xu05nNd5EUCYOYjimLYRhZyLcc5ksB/3nE7w4AF9nLEbkBhSnHmYHjGsZ5a5DecawmlfHQN8wwyrrFHEIgZShGIRR9KmIf2d5djiR3UG4IAtYAe/HXXB+dAHjew1uT3/4MMcYwptS6KrMFkfAXFxFf89BRhoy3oSJ40cSj6IMvEs7vRV67xbwfRCyeQjG+gHDj0KGvsXlO2Peh8VuBIHF6+DZvpI+QYykEplritnOSvVpKylU4x0ru5jI3WACBIdgaU9BsE7mkVkBL2TAa3k3J4HuIjMplfiSd8BQu/Jfxga0CCBdzmOZNMU7/KCYyHcjq+10mDTXizK/DWS/FQUcY+pYJemLbMC7KPqVhjcPmf3BLeRZ41jD7yx3mZtRlDO9/OvNNpHzHWfj9z5p6JbSVwfP7iOCPJ2o7BWGdqExXPdmpJuHIJ4F3JsGzcUo/I4ZVqk4fiTxqBP5VRl41zkmqh+YQJVTiuUgyZmebN7ITsEJnk+c1LcdvL5VwP/FBLtuI787SjzVK78SnzZM41ncf0T1YPXZYGCV89u6s7JVSXoBZXT5Y+iMi/L9yUSbC+bUSRKd2MZZSdt1WL/RKOMi4J31N0YQxe2EEj3CKlsoc73Q+csTMAwP00bgbblEjHM0bRRxFRYC8QMDYyLg1Hj8vyVsPQ3AJ/RPRNUA899OOf1ShH4I9b4GLH/WHAyZxdbMpQjaGfB5Bat9Y8wJpv1APT3g/dNs1TR785VGF5lTRweDcu5lO28kvF5iAmJx97Pj+OHnBeaQgju1troM74ooSpVpX+bEXQkXyB4S+hRopROKtogtmdFqOVAyn/EMTOjb/ij5y+iFy69lJe3FSrqAWMlhIMwS8rGoDJ/+7z+iWvPHbkkMCjKe/Q1SDvKHRmnr1XIcbX0b2sran3uA56cTia3wLGqW/paj3Zb3jwMT6XRKe7VZ6cr1oz3mK22cgdp277QjpV4oU1fcg2Xvw7gS67dKW1HmJo5/mN3e5rHRzzDmhkSU4Kck0SkmNB6aSF6UcCg9yw0cm+qo+1gU9iW17AfHHbQPY9qIEtoIE24kpd3yiTIGo+LGWPS2NNzqV63/nfRK8r3ibg3FzVcWuqSbRVnHGUeXVLbcLa0s9cbl1+KH388KHrCiz0BhH0V5A29HIGvffJlvLqMHYVv3acvdPojKXLVqzhj6bi4D090mdDejSEkT1JpbEm4VvVzSV8z2x2QCJkkWrjVtJCmztvKfGtLoaxlfjWf02hKkaStdaSvG2ZqyYTvwLW6vdwbPe94e/AsmJpB2MydshcxHbTiU0+H+2M0p5ZvAvEZzE6I9638KH3qFWs6FLt+OoVxkIvOrzBW07R2Wvp/8K6jlANAEtWxT9QWprGaFXYCrVuhIfP2o/1l5kAt5nrYHGUnzaT9oI1KxtfAhQwCn0MrL8x05Fc2Ru9wAtZ2Hcfevc57mKU95ylOe8pSnPOUpTx07/QeqBxLGvaQodwAAAABJRU5ErkJggg==" },
+	["f_xslayers"] = { 90, 26, "iVBORw0KGgoAAAANSUhEUgAAAIcAAAAnCAYAAAAl+1vkAAAJXElEQVR42u2cf5BVZRnHP+feC267LBCBJQbIUKOhC5qEaRCYFE5KmmWTU2NZlibNZD/G7MdYTVgqTU6a/RE0GWmzTZaJPxAzbWo3laTyx0ZYBpohERgIsuzuPef0x37fenrn/Lp7LzuR55nZOefec973vO/zfp/n+T7Pee9CKaWUUkoppbRMAvth785tpUZe5NI5eeq/zyulOkpJkxIcpZTgKKUERyktlFqL+qnqGI4CgbaAjoC4hYZiCXpYgiN/AdIkTDgPWrhYSRIfxEWLSl+RD46RLMB8Kffhg+gxYuClwPE6D4DfAnuaBKVrOwuYru8GgAdf7IBJAsd44MScdgeADVLqauACfX8dcKkUHrWYG4XAPOAe8/0i4Jfm+khDYh34qMYOsAuYBvSPgjc8pMBxLHBfTrttUl6ngBFJiR8ELj+ISq3rWXWNvd7CvgcMoPeVQSWZW4RSUphh/TVgLLAX+LYhc6vkVSo5wAj86mzOfYHHhyoJBJIR9JfEtSo5nCtoYPzNhNGg2Yp3s2POIqSRjj3AX+R+Q323w4DnIuC7Ot9geIs/mEh92AyjqvMoZQyhAWy1iQVJyqYaUVbF6CRKyHDCFIOLE4wk7XpgQlycsBZxRh9BwrMCo+8ooW3UTCrrwPF14Nacfh5MIbZxSoYzQUp4ISHLCQwpDnTvILB/hGHELt5YoF397NNzKgUzGafMlwCHKQz1G4VHBZUeZZDiutFPDDyfwqWiBF0DTJROh7z+2jV3O+aWFMEmAG1Ah45twBhjddcDv9Dfl0y714u7/EzHqcBbdN8TwGbgh8AMs0hOSR3ACuBR3fsocBUwzlhKI5nIMuAn6mcz0Ac8ACwvSGRPAK4Efq62T+h4B3C64VxnAvcDd2vOyzwjrAA36tp9wIfN4rYDn5X3/SOwCfi1SHLVW6/rTB+XAzOB9cCT+uwM4RLd87jR473AqUXWv0gR7J/iEWnxbSEwV+f7zfWXm0EAfE6DtfIu4BgBaUB9jgfWASeb+6YAnwbe2YC1O2u+wgOtk+myzBsK1Fa+CZzifT9Fi3IG8D5gjRZ0sblnD3C70dVrdK+TK3U8AlirbMzKVOlhEXCu8RBvNDqPgbOkQ4BJet5aYGnCmF+ljO9+z+M1BA43ofNVW6jITVWEvl5d32us7wXTfsjwkljA+B2wVR6kXeFijj7fpnZXSyEDct9PAo8AswWkuID3cJOeBXxR44hl6evl+U5TaCmSVdVkzXdqPBXgvVrMqsZ8m66tAd6jPk8R2Peqn6UmRD2mBaoCN6uvEHgGuEYe+jIt9tnAxQKp1XmkZ7Tpu0DG/GY9a0h/q/W8l6mvA82Wz511nqM/P+b1mvuqCW4qMCR2LHAL8G59fhvwU5PVzJdyZwiMdbXpkWU+r1BzK7DE8KE8YL/ajHcM8FVDmq8HDjckMEsPn5CLtyBao5R+HPAKgbwH+J6Zw+FavLvV5gxDbm/RuN4qDxvK8y4CntL9WxQOI5UJvmWIvSObbUC3QlIsMFys51dVs7nUjH2lionkcbjaKJSaLTdxWcc6KfZIQ6QAThLhG1K7LwsY7fJKK2UVFAgFyAoDQ4bvAG4Cfixw7xBo8vrqletfIMDNBI5SW8c3JuveXym2d6n9mfJW0zQ/V0T8kfEmLlRuBV4JHK3xTjS6ni4vstPMqQY8C3zAI5p/07UDAm6fQLtWoW9Xs57DIXSVrKZmik8PNVDkchbebyqngXG19p5p6rOqkPNn3TtoXGYRIu08S5/S7AtMzP24/u4FPgb8ocAcVqiCOiGlLmRrI0N65rX6fLrmtFDeLxYp/5OZcyDddsn7JMkkFR13eob3e+m2ZkJut7zHXMN1rgK+oBD2KRkdWWtYK2B9dykEFC245FlhkMEZqh7oYpPrxwo1FASla3sRsFHHLgOeJfJg84B/JIzH6eYjItMAu4HvaEF2KPM4IkEv3SLB48V7ZhlyHgDfT9BjRQbzTMLcqwLAYMI8+xPS/93iVJcB5wmAKARdqLBybp6BF2H9nVJUm461g7gPZIeJhWNFQiNTsT25gbDmimtDykjmKZ7frGuDctWLvUKZHzrPN4T2M7K6m5SityUodwyw3RBslKHM1/nfZXCBCQEurDytOXcBr1UiMFuhbK5CcVadw57vUoZ3PPAOhUZX+1imTCiTuxUtANW9v1a/rXT9/caEnVgE8jhlLW/SZIukshVTnzhPQBtk+CXdcsXiqllMMrYkdJoazGRj7StkgUMpHnW1+e794ikotd1tvOB6EzpnC3yBsrVBjXOh+EdccN5nGU/1nEjtV7zwl8s3017Z1w2TjQrs66gnlKddP2FKtdQ+wx37ZHFvl3K6BJjtIoAY1xpnKMst0JHAD0QQH9NcThLYqiK5vYYr2PE43WzVog0oLV4k7vE6gSzwSt7OtffquXMMl0Jex3KVdeIZCzSGlcpMtmiMM1WbONpwrjSduxR+sTKUHnGbcaqNDAqUG4G/jqTOMcaED1cuzpJJ5t6J5vvDvH58C51srnUa136JgHCCiZNHyU3eCHzSGys5b3HRAs3xrj2n+OvSxg4znikeGT3V6GGJjl9T+4lmvhhCXRc/+Yap2WwSaAJTM6qrGNitBUT1nGP47zfGB4xHTdM5JhtCgFvgXXvcvElvuEL6lMiUa/xwjge51hCeTeb7Pq+fpz2vssK46Q3m2na50QtlAR3q6wa5430mJd6SQlDdWB9SifpEpYhVxfyNSme3mSxsrUnx9hgFPwC8AfiQYv92LeSdOh+nRXvE82iB6jJXmxDS7W03cCH0WQHwHIFvhu7fqWzqHnGTLJ3bF5irNJcu1VpCeYoejWl/kT03/4s/ahrNzTWVAmGzkvOyLEkcxzlb8d5lEsfpHYff52hvKEqdt/1RU9or+2rKG0ky0k9/i6HfT+gpoJayNTE2bWNDQCPjstP6TJtLnLCVIOlVdiUhJEXeK3tbVKt5Y3H9Dqpw93kz/rtSgOGnrUHCq3d/rGk69+cSJ2yfCIsmFFmEtKiEGalkvQAfKNI2KtiumblkGUHatbpn+R0iwP0M76g71izGFTl7SBrZuxs2MRdG+6cJpfxnUU6T17BWvpzhl47VQ+knDyU4WiuhspE5AspmhjdL3X6oAaMEBy39PY1LOZcyXDZ3WQ9N7o4vwfF/BpQ9KXthS3BQ/s+T0fiFXimllFJKKaUcSvIvl0/eSI5RmW0AAAAASUVORK5CYII=" },
+	["d_xslayers"] = { 142, 22, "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" },
+	["f_xbar"] = { 68, 26, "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" },
+	["d_xbar"] = { 146, 22, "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" },
 	["f_newest"] = { 116, 26, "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" },
 	["d_newest"] = { 154, 22, "iVBORw0KGgoAAAANSUhEUgAAAOcAAAAhCAYAAAAiRbyJAAANOElEQVR42u2ce7QVVR3HP3MOl/flpaigpXIBRRRJ5YIKrhCVXKZmFoEmPoqyMrUHuQx7SNkyM5+laKalpWKEUolSKii+TcG35gOJfKAheAHxwp2Z/uC767d2M3Nm7gVBmd9aZ51zZ8/sx+/3/T1n7wsllVRSSSWVVFJJJZX0gafA/vHUwwtLjpRU0iak3RuH/vd3pWRHSSVtnlQqZ0kllcpZUkklFaF2ORXY5aax+WxJxisqocKWVIdxcg83V+XMAmZ1U098IwnFNzqlUm55FG8u2K5kXI/06QsMB0YBu6ot/BCFxIGMTezxZAfgLuDPQLek6nZJGyQy25xwEACdgfOAqUCHTSnzdhlecQQwBRgDdDLtjwOXAFcLyB/0MNdZyqrnKbsCo9XevtSzVlHLByjSck7nAGCyrs0GHtxU82+XMsFxwHUC5TvyIO8BQ4A9gV8Dg4FvmYkHRlkjXQ9MeBhlxPdZ91VN/F/xwu20kNtauzDFeLixdwK+L+84zvQd6tOk5yvGw6aFPnnWQ8qcbRhdzRFiVb1aQJjSX5zCS3/OsTdXy+s4oS//Ht/QdQa+JwP3OWBxRh7neJY2ht9WFDeOVxYLPk4i/f2QsP8u8KQZO2ncWmMXkWdN5YyBXYDfSjFnAl8HXlN7e+BU4Fzgm8CjwPVGQUNPyZNCZf/vWveFCaF20r1BwSTezXFnYCKwEFiXEO5WjVeNMnLUvOtJojDF42RtHAkz8uYw5zhpgKmkgC7wwv+0e5wSOA/UVEMuUYG2orgJEoxRFo+WCw/kHDcpMigiz0LKORnoCDwBHAM0675Y4D0fGAh8ETgTmKHr2wGDtLiFwD6ymhFwD/CIYYyzRnXAWGAvCXCennWM6Kx8NwLuBvoDn9Rz89SnH1qPAhoVlv4DuBN4M0GZYmBvYKiY10EhDQplrNIvBxqAw2Wg5gMPFFhPkBH6B8AwoAtwn+YxDthWKcStnqV2/eyrtdZpvneaEHxf8eVhYLUB0H6S5X3AWl3fShHRMsnc8X4gcDDQG3haId5qz1ttLxk3aL0PiS8DgN2AVVrPaGAp8FyKLEYodXpejsC27wV0B14AXm0lbvYXr6YDi2rgpIv4FwL3CttW8Q/QuF3V11zNuWK8b155xkW279VLQDsCkxS+1hmP0k4T2NMo23Dg78BJuv8OKeNUb6wpwE/UR4sEOl0KYumHwNn6vSvwLLBS13/ugfQk4DcCXjfg98ChXn8/0FzcuFbwS4FttCYbnvXVuhcDbwA/BS70+v0KMM3wp9Z6KimetwK8KA/+baUKfcx90zSWm18H8XmCN84twLEC1TNAP+AoXUcyW2gANl+/J6sAcr7xdN8FzvH6f0bG6RWtYwJwuRTHx9SNCmVDE9IBHA9cazyN+54BHK06xhcMT3tLBp1kWB6Qgb4xJ26WC3eX6foE8WMWcIj3/NnqYw/pQChsvK32fsLaKO+5t4HTFQq7olJeeUZFtu/1kzVEVjdIcNeRBn9Tzw/w8pJhUpoJskBXqP0ctbUA9WLS3gLGQFnXxWLQgWZ+ayWs7wAnyBjM1Nx+LKUMBaxDZRyGSVmOF6NteGTDslMkuIrG/qoYt0JKEAK9pOCTtJ7ZRunrdU+XGuv5uMnDk2i12qdK8YZrbSFwsvp1IeTF4u1sKdwewO3Ap8SDZuBmPTvSjDHarH9/c32krjklPkGyegU4SPL9mTzhr4zHvEre48vi9T5S6s7AL6UU63T/FPH6/pRQ9QrN4SA978LAA6WYLlLpqrXlwY0zxOcBf9SaHpeyHJKBkxbNb6VXHJwlxZwnnO2ndfaSwWk0xjavPCtFwtruUoQ1KgTFKaXkZrX3ETBtstxRoefTJkQcKIAeI4/7WWB3WcAzdN8LEuAs4DgVodzYHY3VQ/eNlYcboNx3sMBwhzw5wMsZuUsA/AF4XUr5hjyBzSNcuHsycI0Z+1mFKQOAxxS21FrPvIyyvBPUFSqiOOM4VqAfYdY4CXgJOMw8P15RwER5gNsEwlHGQx+usLC7lOBcgW4k8G+toz1wlvj4CYWZyDCOFfj7AD2kREsFPmfAH9U65mv+U7S2y+XF/NDchYHzZQx2FpDnqv0ofV+v73EFcBNqns5TORpWAye28Fj1xn1efH9X1x8QDj6jOUw0KU6WPBsNr6K8ytkixtVJIbKqi659lQf+R6SYdbqvWVZ+tIpNziLGQE8T6obKWysCoWNUezHjXsOsZVKq/gIYYvYRAudHgN/JMNSqkvYwvGhnvLXL35rlmdzYrwuUHxVA0eumvOvJSi9u0zhu3GcFpu4mT0Lg+pF4HGm8Os1pK4FmufLp3jKkozS3fTTfQF6jl8C/Rrlng36f6CmR4/NQ5WdLxOeHpHyzpOTOSG9t1tdLnsgvxMSa+3sylJNl2Ofp+bHC1y3G++fls2u7yDiNNcBfgSML4uQAjTtLWOxg5OBC8iFae0sOeda3piC0RILsIW/3YkJFNJD17KtrizzlXGUqoU64a0y+hAATqOAw1jMOK4xlig0TYq8C1+IBfpqA+Q3ga/rM0PdbKQm4rTDH6tO+PgjE1LXmvqopplBwPbXIvsKJvPW6cWIp0Fnes+9onHoZr7nAp1WkWyPlvVFKcphSmI+pv1uNEjnjfIbXf5MJ99cqjL5EIfJVCivPFNj9CmXo8ZYEL3qTPPSR8vr7C4fXKapxxau8uKlqrcvEyzUmhN4mASenyOhWEubmxn3Dw3aknDNQBFkn3gQ55Vloh9ASFQ0iJeaR51VcQWi8JvKi3gX573Qi8woiliLHsqyuXB0rb+smK9ld4OsvD4j3XisPsF1CfzrwT4Ubv8gIz32QVDPywtRCWivW01pyoeFcee1eGqeHFHaQqXbONpXQw+SdnpNXRWnGSN17t1HwQIq4nTxUT/XfTx+nyI/JG49RIWwHKdJw790eJkQMUl7vBMACYa9B47jC3jVt4HOSpw5TcHJZgmzdb+f1tzbYdlFWD7U1mcpuvLG2712q60fIurSYz1pZrcma+KXGWrmFDJFA18nrVNVXYMIH93phjLFuzjK737Ripw9i9sXyGusEwI4mv0lSNFeeD01lOiigpAtqrGcVbd/FhAoagULLeoG1SUq1TN8uyphrcs1xCkVRyrFaBnaMlOxVU2VcKsDvrfmvMP0vV//2pfpd6utP4t8ogy1XIHnPi1KS0otI1XaAL8kzLvHSmQUbEDc+TlyRbG3Cvfdr3COFpWZ9Ij0f6J54Q25ZrCT8PRO4Ur8vAP6ijQenKGSZI2sxS9WqOq+vbYG/yTI3AjcomX5LuU0gIazQPTdIgXaThb/J5KaVjF02kadwF6lY0l+l9KM1t0VieJpFa1JbgwpWI5VfrcsxtgPbDTXWM6DGXuYoZXeMC51aTHFtvsKy25Wf7abK4TQBxQFkkYzgMPFjhvGO9yiP2knVT5QXrVSIWtVrg0nK44YqjJ5q3rFeLS+5k3LBwXruGZPeNOv3yZpjvxTD53g8U7I6Ua/zrjHGIMjB511qbFgJauDEvi608r1e7YNZv9f6YK39QhmmJim6lWWWPOPWbkKoqDz+L+A0LdxWBldJec/0ysGhCbmaTMXNvU88Vt91sojjxfzx+tjc6XSvAlyfINCuanPGYRDrdzNZel45RVLZ2l17VKAfYSz39qY9a+zAWOGs9ZxaQw5d1J8vj4663t7w+DgVT4YJKJZu9irNc5RXtnjyuNOEjXNM3lZRoWlnGaorvf7PMfM4UR9LF8hotJMSXStZfk+fiaqM+jvIHK9flvEZo2s2fw3k4VuLm8DsgDstBSeOdxWvaPO2or/rVOk+yLS9xPoNObY+k1eerfofQm4hfeTuG3RtkYC82Nvi1gJ8XpOfozL80bI0SySw183k3fc2WmiDqWbNl2AxOz1C5Uo25GxU+wLd31eWdBfd/6QAuSpjh4673k3z3UFrnC7GjkgYu6KxOykkfMe8TK+1nlo7hBYqdHT8GaTc72Xx3I1Tp3d1e+jaItbvRlns7T7prajlXVVVHfWUN1wneSZtL9tXvK9XIeRBs9e0ojk3qljymsZ/ysNVrFBwiAA+3VR04xRZ7CgPu1qvH5K20BXBzf1eBXU7hd5JOEFyHeE968ZtL8MxRHx/WmH9ypQdQrXk+X98sJsQsv7BVzVHjhCbnTdOOe/SAsi5t5b34bTBh2mcYCOfAgraULx6P3iwscao1W9W+wabk1XOdjU2YwcJ1cu0zb+RKRwh6x57O4tIOAVQrRGTV1PeEfonL9L6igqc6Uw66pRn7CLrqXUqJa5xIiMucDoi7VR/1mn/rFMbUcbpnzynhMIcvKjU2NzfVtzkwUnSs1EC3+Mcp1LinKdvCh+GjQvsqO+k/npmKGRr+s97wiJu7e7/jGfDgnNq7RzCgqc18h49igucRMk7Jwqe/il6DjJqg7w2lIzCNvI9bMPaNuhJdbsz6GyzFWpL+T9DJZXE5vpvJJxyPsH/Ng+XyllSSZvRv8asmP20JZVUUkkllVRSSSWVVFJJJZX0H2agw4ixAniHAAAAAElFTkSuQmCC" },
 	["b_spark"] = { 40, 40, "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" },
@@ -4929,6 +9264,15 @@ local function apply(now)
 		c.backside = has("behind") and free
 		c.speed = has("speed") and not eyeIn and not shielded()
 		c.glide, c.quick, c.skillLunge, c.pushUp, c.flow = false, false, has("lunge") and free, has("push") and free, has("flow")
+		-- the page "New": the original engine knows none of these and never gets them
+		if c.xList ~= nil then
+			local calm = not shielded()
+			c.xDemon, c.xHand, c.xFlail = has("xparry"), has("xparry") and has("parry"), has("xparry")
+			c.xList, c.xCalm, c.xOnlyM1 = has("xtarget"), has("xtarget"), has("xtarget")
+			c.xRead, c.xDodge, c.xLimb = has("xread"), has("xread") and has("dodge") and calm, has("xlimb") and calm
+			c.xAround, c.xStick, c.xOpen = has("xaround") and has("behind"), has("xstay") and has("chase"), has("xopen") and has("skill")
+			c.xFree, c.xBoost = has("xpace") and has("speed"), has("xpace") and has("speed")
+		end
 		last.defense = has("defense")
 		if d.on ~= last.defense then d.switch(last.defense) d.on = last.defense end
 	end
@@ -4950,6 +9294,13 @@ local function apply(now)
 			if last.limb and not q.on and q.status ~= "" then toast("Limb Training", ending(q.status), "ready") end
 			F.limb, last.limb = q.on, q.on
 		end
+	end
+	local more = G.dsMore
+	if more then
+		more.fight = F.xparry or F.xread or F.xtarget or F.xlimb or F.xaround or F.xstay or F.xopen or F.xpace
+		more.slayers, more.bars = has("xslayers"), has("xbar")
+		if G.slayersState and G.slayersState().on ~= more.slayers then G.slayersShow(more.slayers) end
+		if G.barsState and G.barsState().on ~= more.bars then G.barsShow(more.bars) end
 	end
 	-- who waits for whom
 	G.dsPause = if open then "the menu is open" elseif eyeIn then "you are in the eye" elseif q and q.busy then "limb training is running"
@@ -5046,6 +9397,15 @@ local function status(key)
 	end
 	if f.page == "settings" then return if on then "live" else "idle", if on then "On" else "Off" end
 	if key == "all" then return if on then "live" else "idle", if on then "Everything below is allowed to run" else "Everything is paused" end
+	if f.page == "extras" then
+		if not on then return "idle", "Off" end
+		if key == "xslayers" or key == "xbar" then return if F.all then "live" else "idle", if F.all then "On" else "Off" end
+		local kind, text = combat(on)
+		if text and kind ~= "ready" then return kind, text end
+		if G.dsMore and G.dsMore.which ~= "new" then return if G.dsMore.failed then "bad" else "ready", if G.dsMore.failed then "Had an error, see its log" elseif G.dsMore.waits then "Changes after the fight" else "Changing now" end
+		if text then return kind, text end
+		return kind, "Active"
+	end
 	if f.page == "defense" or f.page == "attack" then
 		local kind, text = combat(on)
 		if text then return kind, text end
@@ -5132,9 +9492,24 @@ local function show(o, alpha)          -- 1 is solid here, whatever Matcha's not
 	set(o, "Visible", on)
 	if on then set(o, "Transparency", math.floor(math.min(alpha, 1) * 50 + 0.5) / 50) end
 end
-local glide = false          -- while something moves: quarter pixels, so slow movement doesn't step. At rest whole ones, so everything is crisp
+CFG.settle = function(s, x, y, seen_)
+	if seen_ and s.rk == 1 and s.rx == x and s.ry == y then return s.wx, s.wy, 1 end          -- nothing new: most parts, most of the time
+	local wx, wy = math.floor(x + 0.5), math.floor(y + 0.5)
+	local k = s.rk or 1
+	if not seen_ or not s.rx then k = 1
+	else
+		local dx, dy = x - s.rx, y - s.ry
+		if math.abs(dx - math.floor(dx + 0.5)) > 0.001 or math.abs(dy - math.floor(dy + 0.5)) > 0.001 then k = math.max(k - CFG.dt * 20, 0) else k = math.min(k + CFG.dt * 7, 1) end
+	end
+	s.rx, s.ry, s.rk, s.wx, s.wy = x, y, k, wx, wy
+	if k >= 1 then return wx, wy, 1 end
+	k = k * k * (3 - 2 * k)
+	return math.floor((x + (wx - x) * k) * 8 + 0.5) / 8, math.floor((y + (wy - y) * k) * 8 + 0.5) / 8, k
+end
+CFG.dt = 0.016
+local glide = false          -- true: placed exactly, for parts that have to fit together
 local function at(o, x, y)
-	if glide then x, y = math.floor(x * 4 + 0.5) / 4, math.floor(y * 4 + 0.5) / 4 else x, y = math.floor(x + 0.5), math.floor(y + 0.5) end
+	if glide then o.rx, o.ry, o.rk, x, y = x, y, 0, math.floor(x * 8 + 0.5) / 8, math.floor(y * 8 + 0.5) / 8 else x, y = CFG.settle(o, x, y, o.was.Visible) end
 	local stamp = x * 8192 + y
 	if o.was.Position ~= stamp then o.was.Position = stamp o.d.Position = v2(x, y) end
 end
@@ -5167,9 +9542,10 @@ local function stretch(s, x, y, w, h, alpha, pad)
 	end
 	pad = pad or 0
 	local x0, y0 = ox + (x - pad) * scale, oy + (y - pad) * scale
-	local x1, y1 = math.floor(x0 + (w + pad * 2) * scale + 0.5), math.floor(y0 + (h + pad * 2) * scale + 0.5)
-	x0, y0 = math.floor(x0 + 0.5), math.floor(y0 + 0.5)
-	local pw, ph, r = math.max(x1 - x0, 1), math.max(y1 - y0, 1), math.floor(s.round * scale + 0.5)
+	local k
+	x0, y0, k = CFG.settle(s, x0, y0, s.parts[1].was.Visible)
+	local pw, ph, r = math.max((w + pad * 2) * scale, 1), math.max((h + pad * 2) * scale, 1), math.floor(s.round * scale + 0.5)
+	pw, ph = math.floor((pw + (math.floor(pw + 0.5) - pw) * k) * 8 + 0.5) / 8, math.floor((ph + (math.floor(ph + 0.5) - ph) * k) * 8 + 0.5) / 8
 	local a1, a2 = x0 * 8192 + y0, pw * 8192 + ph
 	for _, o in ipairs(s.parts) do
 		if o.was.Position ~= a1 then o.was.Position = a1 o.d.Position = v2(x0, y0) end
@@ -5845,6 +10221,7 @@ local function smooth(t) return t * t * (3 - 2 * t) end
 local function drawMenu(now, dt)
 	appear = if open then math.min(appear + dt * (if F.motion then 5.5 else 99), 1) else math.max(appear - dt * (if F.motion then 7.5 else 99), 0)
 	local a = smooth(appear)
+	if not open and a < 0.3 then a, appear = 0, 0 end
 	if a <= 0 and not ui.window.parts[1].was.Visible then return end
 	if G.dsVeil then a *= G.dsVeil end          -- behind the loading screen: gone while it moves, so the two never show side by side
 	local view = screenSize()
@@ -5882,6 +10259,10 @@ local function drawMenu(now, dt)
 		jump = ease(jump, 0, dt, 10)
 		for _, l in ipairs({ slots, tiles }) do for _, s in ipairs(l) do s.dx, s.dy, s.dw = ease(s.dx, 0, dt, 11), ease(s.dy, 0, dt, 11), ease(s.dw, 0, dt, 11) end end
 		-- opens from a touch smaller, and gives in a hair while you carry it
+		if G.dsCurtain and open then
+			pop.x, pop.v, squeeze.x, squeeze.v, jump = 1, 0, 0, 0, 0
+			for _, l in ipairs({ slots, tiles }) do for _, s in ipairs(l) do s.dx, s.dy, s.dw = 0, 0, 0 end end
+		end
 		local p = spring(pop, if open then 1 else 0, dt, 300, 0.92, 0.0005)
 		local q = spring(squeeze, if hold and not hold.side and not hold.scroll then 1 else 0, dt, 600, 0.6, 0.0005)
 		local f = (0.97 + 0.03 * p) * (1 - 0.006 * q)
@@ -5891,15 +10272,16 @@ local function drawMenu(now, dt)
 		ox, oy = math.floor(view.X / 2 + bx - bw * f / 2 + 0.5), math.floor(view.Y / 2 + by - bh * f / 2 + (1 - p) * 12 + 0.5)
 	end
 	if page ~= wanted then
-		fade = math.max(fade - dt * (if F.motion then 16 else 99), 0)
-		if fade == 0 then slide = if wanted > page then 1 else -1 page = wanted scroll.want, scroll.at.x, scroll.at.v = 0, 0, 0 end
-	else fade = math.min(fade + dt * (if F.motion then 7 else 99), 1) end
-	slide = ease(slide, 0, dt, 12)
-	if math.abs(slide) < 0.01 then slide = 0 end
-	glide = slide ~= 0 or jump ~= 0 or pop.v ~= 0 or squeeze.v ~= 0 or nav.v ~= 0
+		slide, page = if wanted > page then 1 else -1, wanted
+		scroll.want, scroll.at.x, scroll.at.v = 0, 0, 0
+		fade = if F.motion then 0.5 else 1
+	else fade = math.min(fade + dt * (if F.motion then 6 else 99), 1) end
+	slide = ease(slide, 0, dt, 24)
+	if math.abs(slide) < 0.025 then slide = 0 end
+	glide, ui.moving = false, slide ~= 0 or jump ~= 0 or pop.v ~= 0 or squeeze.v ~= 0 or nav.v ~= 0
 	if math.abs(jump) < 0.0005 then jump = 0 end
 	local b = a * smooth(fade)
-	local lift = slide * 16
+	local lift = slide * 10
 	for i, s in ipairs(ui.shade) do stretch(s, 0, 7, W, H, a, i * 4 - 2) end
 	stretch(ui.window, 0, 0, W, H, a)
 	stretch(ui.main, 208, 0, W - 208, H, a)          -- round on the right only: two small pieces fill its left corners
@@ -5934,11 +10316,11 @@ local function drawMenu(now, dt)
 	image(ui.gripOn, W - 28, H - 28, a * gripHover)
 	-- pages
 	measure()
-	if hold and hold.scroll and math.abs(scroll.at.x - scroll.want) < 60 then scroll.at.x, scroll.at.v = scroll.want, 0 glide = true hold.near = true elseif hold and hold.near then scroll.at.x, scroll.at.v = scroll.want, 0 glide = true end          -- the bar in your hand
+	if hold and hold.scroll and math.abs(scroll.at.x - scroll.want) < 60 then scroll.at.x, scroll.at.v = scroll.want, 0 ui.moving = true hold.near = true elseif hold and hold.near then scroll.at.x, scroll.at.v = scroll.want, 0 ui.moving = true end          -- the bar in your hand
 	local moved = spring(scroll.at, scroll.want, dt, 260, 1, 0.1)
-	if math.abs(scroll.at.v) > 1 then glide = true end
+	if math.abs(scroll.at.v) > 1 then ui.moving = true end
 	wide = ease(wide, if cols == 1 then 0 else 1, dt, 14)
-	local navY = spring(nav, 100 + (wanted - 1) * 48, dt, 380, 0.9, 0.05)
+	local navY = spring(nav, 100 + (wanted - 1) * 48, dt, 900, 0.92, 0.05)
 	image(ui.nav, 14, navY, a)
 	for i, t in ipairs(tabs) do
 		local y = 100 + (i - 1) * 48
@@ -6136,6 +10518,8 @@ local function pointing(now)
 		local x, y, carried = G.dsHold()
 		local v = screenSize()
 		if v then
+			keepIn(v)          -- a size from a larger screen: fitted at once
+			box.w.x, box.w.v, box.h.x, box.h.v = want.w, 0, want.h, 0
 			want.x, want.y = x + want.w / 2 - v.X / 2, y + want.h / 2 - v.Y / 2
 			box.x.x, box.x.v, box.y.x, box.y.v = want.x, 0, want.y, 0
 		end
@@ -6313,15 +10697,52 @@ local function updated()
 	local say = X.notify or (if X.G then nil else notify)
 	if type(say) == "function" then say("demonslayer", "Your script was updated, version " .. NUMBER .. " is running", 6) end
 end
+-- loads the words of one card per picture, page after page, whatever they say right now
+ui.warm = { page = 1, card = 0, rounds = 0, done = {} }
+function ui.warm.step()
+	local w = ui.warm
+	w.card += 1
+	local key = list(w.page)[w.card]
+	if not key then
+		w.card, w.page = 0, w.page + 1
+		if w.page > #PAGES then w.page, w.rounds = 1, w.rounds + 1 end
+		return
+	end
+	local slot = slots[w.card]
+	if not slot then return end
+	local kind, text = status(key)
+	if text == "Ready, take out your weapon" and key ~= "defense" then text = "Ready" end
+	local shape = kind .. w.card .. text
+	if w.done[shape] or text == nil or text == "" then return end
+	w.done[shape] = true
+	local p, book, n = slot.text, WORDS[kind], 0
+	if not book then return end
+	p.pics = p.pics or {}
+	for part in string.gmatch(text, "[^|]+") do
+		for word, digits in string.gmatch(part, "([^%d]*)(%d*)") do
+			if word ~= "" then
+				n += 1
+				local b = book[word]
+				if b and not p.pics[b[1] .. "." .. n] then p.pics[b[1] .. "." .. n] = pic(b[1], 116) end
+			end
+			for d in string.gmatch(digits, "%d") do
+				n += 1
+				local b = book[d]
+				if b and not p.pics[b[1] .. "." .. n] then p.pics[b[1] .. "." .. n] = pic(b[1], 116) end
+			end
+		end
+	end
+end
 local rest = { x = 0, y = 0, dt = 0, at = 0, skipped = false }
 local function frame()
 	if not running then return end
 	local now = tick()
 	local dt = math.clamp(now - lastFrame, 0, 0.1)
 	if dt < 0.004 then return end
-	lastFrame = now
+	lastFrame, CFG.dt = now, dt
 	local ok, err = pcall(function()
 		for _ = 1, if G.dsCurtain then 80 else 8 do local job = table.remove(queue) if job then job() end if tick() - now > (if G.dsCurtain then 0.02 else 0.003) then break end end
+		if #queue == 0 and (open or ui.warm.rounds == 0) and not G.dsCurtain then ui.warm.step() end
 		keys(now)
 		if now - appliedAt > 0.2 then
 			appliedAt = now
@@ -6342,7 +10763,7 @@ local function frame()
 		bar.guard(now)
 		wheel.turn(now)
 		-- the menu lies still and your hands too: every second picture is enough. The home page's petals always get all of them
-		if hold or glide or page ~= wanted or appear < 1 or PAGES[page].key == "home" or mouse.X ~= rest.x or mouse.Y ~= rest.y or ismouse1pressed() or scroll.at.x ~= scroll.want then rest.at = now end
+		if hold or ui.moving or page ~= wanted or appear < 1 or PAGES[page].key == "home" or mouse.X ~= rest.x or mouse.Y ~= rest.y or ismouse1pressed() or scroll.at.x ~= scroll.want then rest.at = now end
 		rest.x, rest.y, rest.dt = mouse.X, mouse.Y, rest.dt + dt
 		if now - rest.at < 0.5 or not rest.skipped then rest.skipped = now - rest.at >= 0.5 drawMenu(now, math.min(rest.dt, 0.1)) rest.dt = 0 else rest.skipped = false end
 		onScreen(dt, now)
@@ -6372,7 +10793,8 @@ G.dsAppStop = function()
 	if free.down then letgo(free.down) end
 	if conn then pcall(function() conn:Disconnect() end) end
 	for _, o in ipairs(objects) do pcall(function() o.d:Remove() end) end
-	if not X.manual then for _, n in ipairs({ "fistParryStop", "demonEyeStop", "liliesStop", "limbTrainStop" }) do if _G[n] then pcall(_G[n]) end end end
+	if not X.manual then for _, n in ipairs({ "fistParryStop", "demonEyeStop", "liliesStop", "limbTrainStop", "slayersStop", "barsStop" }) do if _G[n] then pcall(_G[n]) end end end
+	G.dsMore = nil
 	G.dsAppStop, G.dsAppState, G.dsApp, G.dsPause, G.dsMenu, G.dsAsking = nil, nil, nil, nil, nil, nil
 end
 G.dsAppState = function()
@@ -6383,7 +10805,51 @@ print("demonslayer app loaded, " .. NAMES[binds.menukey] .. " opens the menu")
 end
 
 if not _G.dsFake then
-	for name, start in pairs({ defense = start_defense, eye = start_eye, lilies = start_lilies, limb = start_limb }) do
+	-- THE NEW PAGE: which fight engine runs. It only changes when nobody is fighting, and outside of every picture event
+	local wish = { fight = false, slayers = false, bars = false, which = "3" }
+	_G.dsMore = wish
+	if isfile("demonslayer_switches.txt") then
+		local s = "\n" .. readfile("demonslayer_switches.txt")
+		for _, k in ipairs({ "xparry", "xread", "xtarget", "xlimb", "xaround", "xstay", "xopen", "xpace" }) do if string.find(s, "\n" .. k .. "=1", 1, true) then wish.fight = true end end
+	end
+	-- the newer engine starts with what the original one has learned
+	local function bring()
+		for _, n in ipairs({ { "demonslayer_players.txt", "ds_new_players.txt" }, { "demonslayer_skills.txt", "ds_new_skills.txt" }, { "demonslayer_timing.txt", "ds_new_timing.txt" }, { "demonslayer_weapons.txt", "ds_new_weapons.txt" } }) do
+			if isfile(n[1]) and not isfile(n[2]) then pcall(function() writefile(n[2], readfile(n[1])) end) end
+		end
+	end
+	if wish.fight then wish.which = "new" bring() end
+	task.spawn(function()
+		while _G.dsMore == wish do
+			task.wait(0.25)
+			if _G.dsMore ~= wish then return end
+			if wish.slayers and not _G.slayersState then pcall(start_slayers) end
+			if wish.bars and not _G.barsState then pcall(start_bars) end
+			local to = if wish.fight then "new" else "3"
+			local s = _G.fistParryState and _G.fistParryState()
+			if to ~= wish.which and s and wish.failed ~= to then
+				local tags = game:GetService("Players").LocalPlayer:FindFirstChild("CombatTags")
+				local busy = ismouse1pressed() or (s.dangerAt and tick() - s.dangerAt < 3) or (tags and #tags:GetChildren() > 0) or _G.limbBusy
+				if busy then wish.waits = true
+				else
+					local on, from = s.on, wish.which
+					local function go(which)
+						if which == "new" then bring() end
+						if _G.fistParryStop then pcall(_G.fistParryStop) end
+						local ok, err = pcall(if which == "new" then start_defense_new else start_defense)
+						local n = _G.fistParryState and _G.fistParryState()
+						if n then n.switch(on) end
+						if not ok then print("demonslayer: the fight engine did not start: " .. tostring(err)) end
+						return ok and n ~= nil
+					end
+					wish.which = to
+					if not go(to) then wish.failed, wish.which = to, from go(from) end          -- never without a defense
+					wish.waits = false
+				end
+			else wish.waits = false end
+		end
+	end)
+	for name, start in pairs({ defense = if wish.fight then start_defense_new else start_defense, eye = start_eye, lilies = start_lilies, limb = start_limb }) do
 		local ok, err = pcall(start)
 		if not ok then print("demonslayer: " .. name .. " did not start: " .. tostring(err)) end
 	end
