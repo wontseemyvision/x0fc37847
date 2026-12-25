@@ -2761,7 +2761,7 @@ local CFG = {
 	safeTop = 35, safeRun = 38, safeLeast = 27, safeJerk = 1500,          -- studs/s you may really reach, after somebody who runs himself, the lowest it learns; how softly a chase speeds up
 	speed = true, paceNormal = 16, paceWalk = 18.4, paceFight = 21, paceTop = 36, paceMost = 32, skillMost = 42, paceUp = 55, paceDown = 45,     -- the game's number, yours, while swinging, highest, studs/s you may really reach, change per second
 	-- HUNTING someone who runs: their speed plus some, also while you hold W yourself. Below the dash (55)
-	huntMost = 44, huntSwing = 28, huntTop = 42, huntUp = 110, huntDown = 130, huntFar = 36, huntStop = 3.6, huntReach = 8.4,          -- studs/s, the same in a swing, the game's number at most, its change per second, studs
+	huntMost = 44, huntSwing = 28, huntTop = 42, huntUp = 110, huntDown = 130, huntFar = 36, huntNew = 10, huntKeep = 8, huntStop = 3.6, huntReach = 8.4,          -- studs/s, the same in a swing, the game's number at most, its change per second, studs
 	runStop = 4.2, runAgain = 6.2,          -- studs: stops this close, sets off again from this far
 	viewScale = 0.5, viewSoft = 0.26, viewTop = 480, viewIn = 5, viewSoft2 = 0.29, viewIn2 = 3.5, viewRamp = 5000, paceJerk = 2500, paceEase = 20, keyRest = 0.05, wayEase = 0.03,          -- degrees per pixel at first (Roblox default), share per picture, degrees per second, close enough
 	yoursFor = 0.3,          -- seconds the script keeps its feet still after a key of yours
@@ -2814,6 +2814,7 @@ local CFG = {
 	-- YOUR FINGER DECIDES. Matcha can't tell your finger from a click of the script, so after a scripted release your letting go was invisible and it
 	-- went on swinging. Now a held M1 is never released by the script: when the game forgot it (after a stun or parry) it is tapped again, up and
 	-- down in one go and only while the button is down. So the moment you let go the button is up, and nothing can press it for you (2026-12-23)
+	trueHush = true,          -- pauses a held M1 for real while you parry (chase.mark)
 	keepHold = true,
 	keepEvery = 0.2,        -- seconds between two taps
 	maxClicks = 4,          -- for one hit back or one real swing after a feint
@@ -2857,8 +2858,9 @@ local CFG = {
 	xDodge = false, dodgeFor = 1.6, fakeHold = 0.7, awayTo = 13, awayPace = 26,          -- dash away from the attack after a feint; seconds a feint is remembered
 	xLimb = false, limbAway = 17, limbFar = 45, limbMore = 12, limbFor = 1.6, limbWait = 1.5, limbPace = 30,          -- away from whoever cut you: studs, from how far somebody still counts, how much further when they reach that far; seconds, how long it waits for your hands, studs/s
 	xAngle = false, tradeMany = 3, tradeFor = 6, angleFor = 2.4, angleSide = 78, angleOut = 0.3,          -- exchanges without damage that count as stuck, within so many seconds; how long a new angle is kept; degrees off their back that are their side; seconds of stepping out first, every other time
-	xAround = false, aroundHold = 0.25, aroundFlat = 150, guardMost = 1.6,          -- seconds a turn survives a stun, a parry or an attack; from how many degrees off their back both ways count as equally short; longest wait for a raised guard
+	xAround = false, aroundHold = 0.25, aroundFlat = 150, hitStay = 0.9, hitFor = 1.2, guardMost = 1.6,          -- seconds a turn survives a stun, a parry or an attack; from how many degrees off their back both ways count as equally short; longest wait for a raised guard
 	xHand = false,           -- the Hand Demon: two hits per swing from far away, dash out of his Guardbreak
+	fakeDash = false, fakeFast = false, fakeBy = 1.2, fakeFor = 1.3, fakeWait = false, fakeOften = 0.5, fakeBack = false, fakeBackBy = 1.2,          -- on their feint: dash around behind them; an own pace around them, as a share of the usual one; seconds it counts
 	xRead = false, readLate = 0.10, readFrom = 0.12, readFull = 0.3,          -- waits out likely feints, dashes the attack after one
 	xSmart = false,          -- can't defend: from the front. Guarding: around them, both sides
 	stickFrom = 2, stickStart = 4.8, stickEnd = 3.4, stickHold = 0.45, stickLeast = 5, runLook = 32, runSwing = 21, runOver = 7,          -- studs/s that count as backing away; studs from which it follows them, where it settles; seconds it stays with them after they stop; slowest walk; the most anyone sees you run and move in a swing (the game's own sprint is 25), or this much more than they run
@@ -3042,11 +3044,12 @@ end
 local endTrip
 -- one table for the whole hands-free part: a script may only have 200 names of its own, and this one is close to that
 local chase = { keys = {}, let = {}, yours = -9, looked = -9 }
-local function dodge(foe, now, hit)
+local function dodge(foe, now, hit, escape)
 	endTrip("cut short")
 	chase.release()          -- its keys must not look like your steering
 	local steering = iskeypressed(0x41) or iskeypressed(0x44)
-	if not steering and not iskeypressed(0x53) then tap(0x53, now) end
+	-- sideways around them, never backwards: the dash itself is what saves you. Only the escape after a lost limb goes away from them
+	if not steering and not iskeypressed(0x53) then tap(if escape then 0x53 else chase.sideKey(foe, now), now) end
 	tap(CFG.keyDash, now)
 	trip = { at = now, hit = hit, foe = foe, keys = {}, looked = -9, forward = iskeypressed(0x57), yours = steering }
 end
@@ -3066,7 +3069,7 @@ local function comeBack(root, now)
 	local age = now - t.at
 	-- not before the attack you dodged is over
 	if age < CFG.backAfter / CFG.returnBy or (age < CFG.backLate + 0.15 and now < (t.hit or t.at + CFG.backLate) + 0.03) then return end
-	if not CFG.comeBack or not isrbxactive() then endTrip("yours") return end
+	if t.behind and not CFG.fakeBack or not t.behind and not CFG.comeBack or not isrbxactive() then endTrip("yours") return end
 	if mine.has.Stun then endTrip("stunned") return end
 	-- walking away from them is your decision; every other key of yours just goes along
 	if iskeypressed(0x53) and not t.keys[0x53] and not held[0x53] then
@@ -3074,7 +3077,7 @@ local function comeBack(root, now)
 		for key in pairs(t.keys) do keyrelease(key) t.keys[key] = nil end
 		return
 	end
-	if t.began and now - t.began > CFG.backFor * math.max(CFG.returnBy, 1 / CFG.returnBy) then endTrip("timed out") return end
+	if t.began and now - t.began > CFG.backFor * (if t.behind then math.max(1.2 / CFG.fakeBackBy, 1) * 1.2 else math.max(CFG.returnBy, 1 / CFG.returnBy)) then endTrip("timed out") return end
 	-- they are still in the middle of a skill: don't run into it
 	if not t.began and t.foe.has.UsingSkill and age < 1.2 then return end
 	if now - t.looked < 0.03 then return end
@@ -3090,12 +3093,22 @@ local function comeBack(root, now)
 		local v = root.AssemblyLinearVelocity
 		t.top = math.max(t.top, Vector3.new(v.X, 0, v.Z).Magnitude)
 	end
-	if t.dist <= CFG.backTo then endTrip("done") return end
+	local round, left, far
+	if t.behind then
+		round, left, far = chase.around(root, t.foe, CFG.backNear)
+		chase.minds, chase.mindsAt = t.foe, now
+		if not round or left < CFG.backWide + 10 and far < CFG.backNear + 2 then
+			stats.slipped = (stats.slipped or 0) + 1
+			log(string.format("BEHIND %s after the dash: %.0f to %.0f degrees from their back in %.2f s, %.1f studs away", short(t.foe.name), t.left, left or -1, age, far or -1))
+			endTrip("behind them") return
+		end
+	elseif t.dist <= CFG.backTo then endTrip("done") return end
 	local view = workspace.CurrentCamera.CFrame.LookVector
 	local ahead = Vector3.new(view.X, 0, view.Z)
 	if ahead.Magnitude < 0.05 then return end
 	ahead = ahead.Unit
 	local way = flat.Unit
+	if round then local w = Vector3.new(round.X - root.Position.X, 0, round.Z - root.Position.Z) if w.Magnitude > 0.3 then way = w.Unit end end
 	local front, side = ahead:Dot(way), Vector3.new(-ahead.Z, 0, ahead.X):Dot(way)
 	-- a key goes down at 0.42 and only lets go at 0.30, so it never flickers between two directions
 	local function want(key, much)
@@ -3103,8 +3116,14 @@ local function comeBack(root, now)
 		if much > 0.42 and not down and not iskeypressed(key) then keypress(key) t.keys[key] = true
 		elseif much < 0.30 and down then keyrelease(key) t.keys[key] = nil end
 	end
-	want(0x57, front) want(0x53, -front) want(0x44, side) want(0x41, -side)
+	want(0x57, front) want(0x44, side) want(0x41, -side)          -- never backwards: until you look at them again it waits
 	want(CFG.keyRun, if t.dist > CFG.backTo + 4 and CFG.returnBy >= 0.7 then 1 else 0)          -- the knob turned far down: you walk
+	if round then          -- the same soft pace as on every way around somebody
+		local arc = math.rad(math.max(left - CFG.backWide * 0.5, 0)) * CFG.backNear + math.max(far - CFG.backNear, 0)
+		chase.huntAt, chase.flankAt = now, now
+		chase.hurry(CFG.fakeBackBy * math.clamp(arc * 8, 10, CFG.backMost), now)
+		return
+	end
 	chase.returnAt = now
 	chase.hurry(chase.closing(t.foe, way, t.dist - CFG.backTo + 1) * CFG.returnBy, now)
 end
@@ -3812,19 +3831,50 @@ function chase.keepPoses(now)
 	chase.poseSize = (chase.poseSize or (isfile("ds_new_poses.txt") and #readfile("ds_new_poses.txt") or 0)) + #text
 	if chase.poseSize < 1500000 then pcall(appendfile, "ds_new_poses.txt", text) end
 end
-local function endedEarly(foe, what, after, did, hadCooldown, cast, pose)
-	ended[#ended + 1] = { pose = pose, cast = cast, foe = foe, what = what, after = after, did = did, had = hadCooldown, at = tick() }
+-- true in the one moment somebody takes an attack back. Three signs of their own, whichever comes first (35 real feints: all three every time, never without one):
+-- the game's mark for a feint, its wait until the next feint, and the sound. The yellow itself is never read: a dash or a move can be yellow too
+function chase.faked(foe, now, cut)
+	local mark = foe.has.Feinting
+	local id = mark and mark.Address
+	local new = id ~= nil and id ~= foe.fakeMark
+	if id then foe.fakeMark = id end
+	local wait_ = foe.has.FeintCD
+	local cd = wait_ and wait_.Address
+	if cd and cd ~= foe.fakeWaits then
+		if cut and foe.fakeWaits ~= nil then new = true end          -- only in the middle of an attack, and not for the first one seen on somebody who just came near
+		foe.fakeWaits = cd
+	elseif foe.fakeWaits == nil then foe.fakeWaits = false end
+	if not new and cut and foe.root and now - (foe.fakedAt or -9) > 0.4 then          -- only while they could take something back: the sound is often the first sign
+		local kids = foe.root:GetChildren()
+		local n = #kids
+		local tail = kids[n]
+		local at = tail and tail.Address
+		if cut ~= foe.noiseOf or at ~= foe.noiseAt or n ~= foe.noises then
+			local fresh = cut == foe.noiseOf          -- what already lies there when an attack begins is the sound of an older feint
+			foe.noiseOf, foe.noises, foe.noiseAt = cut, n, at
+			local newest
+			for i = n, math.max(n - 7, 1), -1 do if kids[i].Name == "Feint" then newest = kids[i].Address break end end
+			if newest ~= foe.noise then foe.noise = newest new = fresh and newest ~= nil end
+		end
+	end
+	if not new or now - (foe.fakedAt or -9) < 0.25 then return false end          -- mark and sound are one feint
+	foe.fakedAt = now
+	stats.sawYellow = (stats.sawYellow or 0) + 1
+	return true
+end
+local function endedEarly(foe, what, after, did, hadCooldown, cast, pose, sure)
+	ended[#ended + 1] = { sure = sure, pose = pose, cast = cast, foe = foe, what = what, after = after, did = did, had = hadCooldown, at = tick() }
 end
 local function sortEnded(now)
 	for i = #ended, 1, -1 do
 		local e = ended[i]
 		local has, k = e.foe.has, knowing(e.foe.name)
-		if e.cast and (not e.had and has.FeintCD or has.Stun or has.Blocking) then e.cast.feinted = true end          -- really taken back or stopped: nothing comes any more
-		if not e.had and has.FeintCD then
+		if e.cast and (e.sure or not e.had and has.FeintCD or has.Stun or has.Blocking) then e.cast.feinted = true end          -- really taken back or stopped: nothing comes any more
+		if e.sure or not e.had and has.FeintCD then
 			k.feints += 1
 			chase.tricked(k, 1)
 			chase.posed(e.pose, "feint", e.foe.name)
-			if e.foe.dist < 16 then e.foe.fakedAt = now end
+			if e.foe.dist < 16 then if not e.sure then e.foe.fakedAt = now end chase.answerFeint(e, now) end
 			if (CFG.xDodge or CFG.xRead and e.did) and e.foe.dist < 16 then e.foe.baitAt = now stats.sawFeint = (stats.sawFeint or 0) + 1 log(short(e.foe.name) .. " feinted you: the next one is dodged") end
 			if e.did then k.fooledMe = now end
 			stats.feints += 1
@@ -3841,6 +3891,49 @@ end
 -- blocks are followed on their own, by the "Blocking" tag
 local blocking = {}
 local feintNow, learnStun, feintDown
+-- WHAT A FEINT GIVES YOU: they can't swing for 0.2 s and can't feint again for 1.5 s. Their next hit lands after 0.57 s at the earliest and is a real one.
+-- Your F still free: hit them first. Your F already gone: that is what they wanted, so away from it (xDodge), or around behind them (fakeDash)
+function chase.answerFeint(e, now)
+	local foe = e.foe
+	foe.feintedAt = now
+	if chase.fakeFoe == foe and now - (chase.slipAt or -9) < 1 then return end          -- the dash is already taking you around them: it keeps its side
+	if CFG.fakeDash or CFG.fakeFast or CFG.xRead and CFG.backside then chase.fakeFoe, chase.fakeTill = foe, now + CFG.fakeFor chase.newWay(foe, now) end
+	if CFG.fakeDash and not chase.feinting(now) then          -- at once or not at all: a dash that comes late only looks delayed
+		-- the game's own dash check names the raised guard as an exception (read in its code, 2026-12-25): so it is tried once or twice. Taken = no waiting any more, not taken = never again here
+		local guard = mine.has.Blocking ~= nil or parrying(now)
+		foe.slipTill = if math.max(lastDash + CFG.dashCooldown, noDashUntil) < now + 0.05 and not (guard and _G.dsGuardDash == false) then now + 0.35 else nil          -- not ready: chase.flank runs around them instead
+	end
+	if CFG.xRead and not e.did then chase.punishFoe, chase.punishAt = foe, now end
+end
+-- A NEW WAY EVERY TIME: left or right by chance, never three times the same, and it ends somewhere between their back and their open side. While they guard, only right behind them
+function chase.newWay(foe, now)
+	if not foe.root or not mine.root then return end
+	local was, same = foe.lastWay, foe.sameWay
+	chase.nearSide(mine.root, foe, now)          -- knows about walls and other people
+	foe.lastWay, foe.sameWay = was, same
+	local diff = chase.sides(mine.root, foe)
+	if math.abs(diff) > 140 then          -- only right in front of them both ways are as short
+		local side = if math.random() < 0.5 then 1 else -1
+		if (foe.sameWay or 0) >= 2 then side = -foe.lastWay end
+		if not (foe.wall == side and now - (foe.wallAt or -9) < 4) then foe.pick = side end
+	end
+	foe.sameWay = if foe.pick == foe.lastWay then (foe.sameWay or 1) + 1 else 1
+	foe.lastWay, foe.choseAt = foe.pick, now
+	foe.lean = if foe.has.Blocking then 0 else math.random() * 50
+	foe.angledTill = now + CFG.fakeFor
+end
+-- YOUR OWN FEINT never sets off a dash: what was still planned against theirs is dropped, and for a moment no new one starts. Only a real hit that no parry stops is still dodged
+function chase.ownFeint(now)
+	chase.fooledAt = now
+	local f = chase.fakeFoe
+	if f and f.slipTill then f.slipTill = nil stats.ownKept = (stats.ownKept or 0) + 1 log("your own feint: no dash") end
+end
+function chase.feinting(now) return now - (chase.fooledAt or -9) < 0.7 or mySwing ~= nil and mySwing.feinted == true end
+-- the dash is on its way: until then nothing walks you anywhere
+function chase.slipSoon(now) local f = chase.fakeFoe return CFG.fakeDash and f ~= nil and f.slipTill ~= nil and now < f.slipTill and f.react and f.dist < 14 end
+function chase.fakeOn(now) return chase.fakeFoe ~= nil and now < (chase.fakeTill or -9) end
+-- how fast it goes around somebody: after a feint its own slider counts, if it is switched on
+function chase.backPace(now) return if CFG.fakeFast and chase.fakeOn(now) then CFG.fakeBy else CFG.backBy end
 local function readBlocks(now)
 	for _, foe in ipairs(foes) do
 		if foe.react and foe.dist < 32 then
@@ -3917,7 +4010,18 @@ function chase.trick(k)
 	local own = k.tricks and k.tricks[k.scene or "opener"] or { 0, 0 }
 	return (own[1] + person * 4) / (own[2] + 4)
 end
+-- feints on more than half of the last six swings (at least three seen): counted, not guessed. The newest one is still running and doesn't count
+function chase.feinter(k)
+	local l = k.lately
+	if not l or #l < 4 then return chase.trick(k) > CFG.fakeOften end
+	local n = 0
+	for i = 1, #l - 1 do n += l[i] end
+	return n / (#l - 1) > CFG.fakeOften
+end
 function chase.tricked(k, by)
+	local l = k.lately
+	if not l then l = {} k.lately = l end
+	if by == 1 then l[math.max(#l, 1)] = 1 else l[#l + 1] = 0 if #l > 7 then table.remove(l, 1) end end
 	local scene = k.scene or "opener"
 	k.tricks = k.tricks or {}
 	for _, t in ipairs({ k.tricks, chase.tricks }) do
@@ -4149,6 +4253,25 @@ local function readSwings(root, now, list)
 			local know = knowing(name)
 			local arm = chase.arm(know, foe)
 			local s = swings[name]
+			if CFG.xRead then
+				if chase.faked(foe, now, if s then s elseif casts[name] and not casts[name].gone then casts[name] else nil) then
+					if s then
+						foe.lastSwing = s
+						endedEarly(foe, "swing", now - s.start, s.did, s.had, nil, s.pose, true)
+						swings[name], s = nil, nil
+						foe.stale = true
+					end
+					local c = casts[name]
+					if c and not c.gone and not c.landed and not c.stopped and not c.feinted then
+						c.feinted, c.loose = true, nil          -- a feinted move: nothing of it comes any more, also not its later hits
+						stats.fakeMoves = (stats.fakeMoves or 0) + 1
+						if not foe.stale then endedEarly(foe, c.name, now - c.start, c.did, c.had, c, nil, true) end
+					end
+				end
+				if foe.stale then
+					if not marked or now - (foe.fakedAt or -9) > 0.6 then foe.stale = nil elseif trigger and now - (foe.fakedAt or -9) > 0.15 then foe.stale = nil else trigger, marked = false, false end
+				end
+			end
 			if s and ((s.trigger and not trigger) or not (trigger or marked)) then
 				local life = now - (s.trigger or s.start)
 				foe.lastSwing = s
@@ -4226,6 +4349,7 @@ local function readSkills(root, now, list)
 				-- a skill nobody has seen landing yet: thrown things let go of the name before they arrive. It only counts as taken back when the game says so
 				local k = chase.skillInfo(c.name)
 				c.loose = CFG.xDemon and usual == nil and not (k and k.calm) and not foe.has.Stun and not foe.has.Blocking and (c.had or not foe.has.FeintCD) or nil
+				if c.feinted then continue end          -- seen in the moment it was taken back
 				c.feinted = not c.loose
 				endedEarly(foe, c.name, now - c.start, c.did, c.had, c.loose and c or nil)
 			end
@@ -4420,10 +4544,30 @@ end
 -- Holding left click makes the game swing again and again. Let go while an attack is coming, go on right after it
 local myClickAt, yourClickAt, leftWas = -9, -9, false       -- to tell your clicks from the script's
 local clickUntil, followUp = nil, nil
+-- the game's own "a dialogue waits for a click" mark. While it is on, the game drops a press but still passes on a release
+function chase.mark(on_)
+	if on_ then
+		if _G.dsMenu or not CFG.trueHush or tick() < (chase.noMark or 0) then return false end          -- the menu uses the same mark itself
+		local gui = lp:FindFirstChild("PlayerGui")
+		for _, n in ipairs({ "HUD_Stay_IgnoreInset", "Notifications", "DialogPopup" }) do gui = gui and gui:FindFirstChild(n) end
+		-- the mark is only there after the first dialogue on a server, and Matcha can't make a new one (measured 2026-12-25)
+		local is = gui and gui:GetAttribute("WaitingForClick")
+		if is ~= false then chase.noMark = tick() + 5 return false end          -- true = a real dialogue: hands off
+		gui:SetAttribute("WaitingForClick", true)
+		if gui:GetAttribute("WaitingForClick") ~= true then chase.noMark = tick() + 5 return false end
+		_G.dsMark = gui
+		return true
+	end
+	local gui = _G.dsMark
+	_G.dsMark = nil
+	if gui and not _G.dsMenu then pcall(function() gui:SetAttribute("WaitingForClick", false) end) end
+	return true
+end
 -- Held: up and down again at once. Not held: only a short click, for a click you just made yourself
-function chase.press(now)
+function chase.press(now, off)
 	local a = tick()
-	chase.quiet = false
+	if _G.dsMark and not off then chase.mark(false) end
+	chase.quiet, chase.off = false, off
 	myClickAt = a
 	if ismouse1pressed() then
 		mouse1release()
@@ -4467,17 +4611,23 @@ end
 -- an attack or your own skill is coming: the game must not swing on. A tap in the middle of a swing or stun is swallowed and the game forgets
 -- that you hold M1, while the button stays down under your finger. Also right at the end of a swing: with Hold M1 on the next one
 -- would start anyway (23 of 32 hits during your own swing: their attack had begun 0.08 to 0.3 s before that swing did)
-function chase.hush(now, cant)
+function chase.hush(now, cant, danger)
 	if chase.gameHolds == false or chase.quiet or clickUntil or not ismouse1pressed() then return end
-	if cant or (mySwing and now < mySwing.start + kit.busyFor + 0.05) then
-		chase.press(now)
+	local marked = danger and chase.mark(true)          -- never for your own skill: that only cost hits
+	if marked or cant or (mySwing and now < mySwing.start + kit.busyFor + 0.05) then
+		chase.press(now, marked)
 		chase.quiet, chase.quietAt = true, now
+		if marked then chase.markTill = now + 0.07 stats.paused = (stats.paused or 0) + 1 end
 		stats.hushed = (stats.hushed or 0) + 1
+		chase.hushIn = if marked then "true pause" elseif mySwing then string.format("in your swing at %.2f", now - mySwing.start) else tostring(cant)
+		log("M1 paused (" .. chase.hushIn .. ")")
 	end
 end
 -- called first in every step: you let go = nothing of a held click lives on. A quick click still gets its one hit
 function chase.finger(now)
 	local down = ismouse1pressed()
+	if _G.dsMark and now >= (chase.markTill or 0) then chase.mark(false) end
+	if not down then chase.off = nil end
 	if not down and now - myClickAt < 0.03 then return end          -- a tap is on its way
 	if chase.wasDown and not down and not clickUntil then
 		if (strike and strike.held) or (followUp and followUp.held) then stats.letGo = (stats.letGo or 0) + 1 log("you let go of M1: planned hits dropped") end
@@ -4489,7 +4639,7 @@ function chase.finger(now)
 	if chase.quiet and mySwing and mySwing.start > chase.quietAt + 0.05 then
 		chase.quiet = false
 		stats.swungOn = (stats.swungOn or 0) + 1
-		log(string.format("the game swung on %.2f after the quiet tap  (%d of %d)", mySwing.start - chase.quietAt, stats.swungOn, stats.hushed or 0))
+		log(string.format("the game swung on %.2f after the quiet tap  (%d of %d)  %s", mySwing.start - chase.quietAt, stats.swungOn, stats.hushed or 0, tostring(chase.hushIn)))
 	end
 	if not down then chase.quiet = false end
 end
@@ -4567,13 +4717,15 @@ local function holdFire(now, danger)
 	if clickUntil then if danger then clickUntil = nil mouse1release() end return end
 	local cant = cantSwing(now)
 	if cant then stoppedAt = now end
-	if danger then chase.hush(now, cant) end
+	if danger then chase.hush(now, cant, true) end
 	if mySwing or danger or cant or not ismouse1pressed() then
 		if mySwing and freeSince and kept > 0 then log(string.format("held click: swing %.2f after you were free, tapped %d time(s)", now - freeSince, kept)) end
 		freeSince, kept = nil, 0
 		return
 	end
 	freeSince = freeSince or now
+	-- a real pause always ends: also with nobody of your list near, your held M1 goes on
+	if chase.off and now - freeSince > 0.5 and not _G.dsMuted and now - keptAt > CFG.keepEvery and chase.nearest() > kit.reach + 3 then keptAt = now chase.press(now) return end
 	if CFG.keepHold and not followUp and not _G.dsMuted and not chase.breathe(now) and now - freeSince > (if chase.gameHolds == false or chase.quiet or freeSince - stoppedAt < 0.1 then 0.01 else 0.13) and now - keptAt > CFG.keepEvery and chase.nearest() <= (if chase.gameHolds == false then 30 else kit.reach + 3) and chase.reaches(now) and not chase.shut(now) then
 		keptAt = now
 		kept += 1
@@ -4612,6 +4764,17 @@ function chase.crowd(not_)
 end
 -- true while it has the left button; "others" = somebody else is about to hit you: that goes first
 local function hitBack(now, others)
+	local fake = chase.punishAt
+	if fake then
+		local foe = chase.punishFoe
+		if now - fake > 0.12 or strike then chase.punishAt = nil
+		elseif not others and ismouse1pressed() and not mySwing and not foe.slipTill and not foe.has.Blocking and foe.dist < kit.reach and not blockSince and not chase.crowd(foe) and not cantSwing(now)
+			and kit.windup + kit.gap < 0.5 and (chase.punished or 0) > -3 then
+			chase.punishAt = nil
+			strike = { at = now, foe = foe, held = true, want = true, fake = true }
+			stats.punishes = (stats.punishes or 0) + 1
+		end
+	end
 	local down = ismouse1pressed()
 	if down and not leftWas and now - myClickAt > 0.06 then yourClickAt = now end
 	leftWas = down
@@ -4619,14 +4782,15 @@ local function hitBack(now, others)
 	if not k then return false end
 	if mySwing and mySwing.start > k.at then
 		strike, struckAt = nil, now
-		mySwing.back = now - k.at
-		log(string.format("HIT BACK %.3f after the parry, %d click(s), first at %.2f%s", now - k.at, k.clicks or 0, (k.first or now) - k.at, if k.why then ", waited " .. string.format("%.2f", k.waited or 0) .. ": " .. k.why elseif not k.held then ", mouse was not held" else ""))
+		mySwing.back, mySwing.fake = now - k.at, k.fake
+		log(string.format("HIT BACK %.3f after the " .. (if k.fake then "feint" else "parry") .. ", %d click(s), first at %.2f%s", now - k.at, k.clicks or 0, (k.first or now) - k.at, if k.why then ", waited " .. string.format("%.2f", k.waited or 0) .. ": " .. k.why elseif not k.held then ", mouse was not held" else ""))
 		return false
 	end
 	-- still stunned from before, or somebody else attacks: that goes first, the hit waits for it instead of being given up
 	local waits = if others then "another attack is coming" else cantSwing(now)
 	if not waits and CFG.flowBack and mine.has.FeintCD and blockSince and chase.crowd(k.foe) then waits = "no way out of a swing yet" end
 	if not waits and k.hold and now < k.hold then waits = "their second sweep may come" end
+	if k.fake and not k.clicks and now - k.at > 0.16 then strike = nil return false end          -- later than this their real one is faster
 	if not waits and not k.clicks and not k.hold and now - k.at > CFG.hitBackLate and not ((k.foe.has.Stun or k.foe.has.Parried) and k.foe.dist <= kit.reach) then
 		log(string.format("no hit back: too late, %.2f after the parry", now - k.at))
 		strike = nil
@@ -4759,6 +4923,7 @@ local function judge(now)
 					learnHabit(k, w.moment, false, 0.5)
 				end
 			elseif not w.swing.cancelled then
+				if w.swing.fake then chase.punished = math.clamp((chase.punished or 0) + (if w.landed and not w.parried then 1 elseif w.parried or w.guard then -1 else 0), -3, 3) log("  that was the answer to their feint: " .. (if w.landed and not w.parried then "it landed" elseif w.parried or w.guard then "they defended" else "it reached nobody")) end
 				-- older swings count less and less, so it follows someone who changes their habits
 				-- a swing that reached nobody says nothing about whether they guard
 				if w.guard or w.parried or w.landed then
@@ -4864,6 +5029,7 @@ local function attack(root, now, danger)
 	end
 	if w and w.feinted and not w.counted then
 		w.counted, lastFeint, realNext = true, now, true
+		chase.ownFeint(now)
 		if CFG.follow and ismouse1pressed() then
 			chase.hush(now, true)          -- else the game swings on by itself, straight into their guard
 			followUp = { foe = w.foe, at = now, held = ismouse1pressed(), wait = w.start + math.clamp(w.foe and knowing(w.foe.name).guardTime or 0.30, 0.25, 0.45) + 0.04 + 0.06 * math.random() + (if math.random() < 0.25 then 0.10 + 0.15 * math.random() else 0) }
@@ -4872,6 +5038,7 @@ local function attack(root, now, danger)
 	if yourFeint then
 		local y = yourFeint
 		yourFeint, lastFeint, realNext = nil, now, true
+		chase.ownFeint(now)
 		local foe = y.foe or target(root)
 		log("you feinted" .. (if foe then " " .. short(foe.name) else ", nobody in front of you"))
 		if CFG.follow and foe then
@@ -5157,7 +5324,7 @@ function chase.pace(me, now)
 	local by = (1 + CFG.speedBy) / 1.15
 	local around = now - (chase.flankAt or -9) < 0.12
 	local returning = if now - (chase.returnAt or -9) < 0.07 then CFG.returnBy else 1          -- the way back after a dodge has a knob of its own
-	local cap = if around then CFG.backBy else by * returning
+	local cap = if around then chase.backPace(now) else by * returning
 	local walk = if CFG.speed then CFG.paceWalk * by else CFG.paceNormal
 	local all = if CFG.xBoost and CFG.speed then CFG.paceNormal + (CFG.paceSteady - CFG.paceNormal) * math.min(CFG.speedBy / 0.15, 1.35) else walk
 	for i = #p.rest, 1, -1 do if p.rest[i].v ~= all and not chase.poke(p.rest[i], all) then table.remove(p.rest, i) end end
@@ -5190,7 +5357,7 @@ function chase.pace(me, now)
 		if chase.rush and now - chase.rushAt < 0.07 then
 			want = math.max(want, math.min(chase.rush, if hunting then (if mySwing then CFG.huntSwing else CFG.huntMost) * cap else CFG.paceMost * by * returning) / factor - plus)
 			if returning < 1 then want = math.min(want, math.max(math.min(chase.rush, CFG.runLook * returning) / factor - plus, CFG.stickLeast)) end
-			if around and CFG.backBy < 1 then want = math.min(want, math.max(chase.rush / factor - plus, CFG.stickLeast)) end
+			if around and cap < 1 then want = math.min(want, math.max(chase.rush / factor - plus, CFG.stickLeast)) end
 		end
 		if CFG.xStick and hunting and chase.rush and now - (chase.gentleAt or -9) < 0.07 then want = math.min(want, math.max(chase.rush / factor - plus, if CFG.xFree then math.max(CFG.stickLeast - plus, 1) else CFG.stickLeast)) end
 		-- never faster than a run looks, unless they are faster themselves
@@ -5220,6 +5387,17 @@ function chase.pace(me, now)
 	end
 	stats.pace = math.max(stats.pace or 0, new)
 end
+-- which key leads around them to their open side (A or D), seen from your view
+function chase.sideKey(foe, now)
+	local me, view = mine.root, workspace.CurrentCamera.CFrame.LookVector
+	if not me or not foe or not foe.root then return if math.random() < 0.5 then 0x41 else 0x44 end
+	local goal, left = chase.around(me, foe, CFG.backNear)
+	local d = me.Position - foe.root.Position
+	-- in front of them both ways are as good: a different one each time, so they can't learn it
+	local turn = if not goal or left > 140 then (if math.random() < 0.5 then 1 else -1) else (foe.side or 1)
+	local side = (-view.Z * -d.Z + view.X * d.X) * turn
+	return if side > 0 then 0x44 else 0x41
+end
 -- RUNS towards a direction with the same keys you would use. Your own keys always count: nothing is pressed against them
 function chase.steer(root, way, now)
 	local view = workspace.CurrentCamera.CFrame.LookVector
@@ -5244,7 +5422,7 @@ function chase.steer(root, way, now)
 		elseif much < 0.30 and chase.keys[key] then keyrelease(key) chase.keys[key] = nil chase.let[key] = now end
 		if chase.keys[key] ~= was then flips[key] = now end
 	end
-	want(0x57, 0x53, front) want(0x53, 0x57, -front) want(0x44, 0x41, side) want(0x41, 0x44, -side)
+	want(0x57, 0x53, front) want(0x53, 0x57, if chase.fleeAt == now then -front else 0) want(0x44, 0x41, side) want(0x41, 0x44, -side)
 	chase.goalAt = now
 	return true
 end
@@ -5351,7 +5529,7 @@ function chase.around(root, foe, near)
 	local diff = (math.atan2(back.Z, back.X) - here + math.pi) % (2 * math.pi) - math.pi
 	if CFG.xAngle and foe.angle and tick() < (foe.angleTill or -9) then
 		diff = (diff + math.rad(foe.angle) + math.pi) % (2 * math.pi) - math.pi
-	elseif (CFG.xSmart or CFG.xAround) and foe.pick then
+	elseif (CFG.xSmart or CFG.xAround or tick() < (foe.angledTill or -9)) and foe.pick then
 		-- in front of them both ways are open: the one picked for this time. It may stop a little short, at their side
 		if math.abs(diff) > math.rad(CFG.smartSide) and foe.pick * diff < 0 then diff += foe.pick * 2 * math.pi end
 		local lean = math.rad(foe.lean or 0)
@@ -5400,12 +5578,29 @@ function chase.choose(foe, now)
 	log(string.format("GOING %s around %s%s", if side == 1 then "one way" else "the other way", short(foe.name), if foe.lean > 9 then ", to their side" else ", to their back"))
 	if side == 1 then stats.pickedLeft = (stats.pickedLeft or 0) + 1 else stats.pickedRight = (stats.pickedRight or 0) + 1 end
 end
+-- YOUR HITS DO DAMAGE: then you stay on them instead of going around, 9 times of 10. Rolled once per row of hits, so it never changes its mind in the middle. A guard of theirs ends the row
+function chase.scoring(foe, now)
+	local at = foe.struckAt
+	if not at or now - at > CFG.hitFor or foe.has.Blocking or foe.guardAt and foe.guardAt > at then foe.rolled = nil return false end
+	if foe.rolled == nil then
+		foe.rolled = math.random() < CFG.hitStay
+		if foe.rolled then stats.stayed = (stats.stayed or 0) + 1 log("STAYS on " .. short(foe.name) .. ", your hits land") end
+	end
+	return foe.rolled
+end
+-- EVERY WAY AROUND THEM IS A DIFFERENT ONE: how close, how fast, where it ends. Their guard up: right behind them, else mostly their back and sometimes only their side
+function chase.vary(foe)
+	local r = math.random
+	foe.wide, foe.tempo, foe.beat, foe.phase = 0.88 + r() * 0.3, 0.9 + r() * 0.16, 1.6 + r() * 2.2, r() * 6.28
+	foe.lean = if foe.has.Blocking then r() * 12 elseif r() < 0.72 then r() * 25 else 25 + r() * 35
+end
 -- who can't turn on you right now: true and why
 function chase.openBack(foe, now)
 	local has = foe.has
 	if has.UsingSkill or has.MoveKey then return nil end
 	if has.Parried then return "parried" elseif has.Stun then return "stunned" elseif has.Hit then return "hit" elseif has.Blocking then return "guarding" end
 	if strike and strike.foe == foe then return "just parried" end
+	if chase.fakeFoe == foe and chase.fakeOn(now) then return "they feinted" end
 	if has.PauseCharacter or has.NoRotate or has.GuardbrokenState then return "held" end
 	if (has.feintTrigger or (marker and has[marker])) and not CFG.xAround then return nil end          -- they swing at you right now: the parry goes first
 	if foe.guardAt and now - foe.guardAt < CFG.guardSpent then return "their guard is spent" end
@@ -5436,7 +5631,10 @@ function chase.nearSide(root, foe, now)
 	local diff, here = chase.sides(root, foe)
 	local side = if diff >= 0 then 1 else -1
 	local why = "the shorter way"
-	if math.abs(diff) > CFG.aroundFlat then side, why = -(foe.pick or (if math.random() < 0.5 then 1 else -1)), "the other side this time" end          -- right in front of them: left and right in turns
+	if math.abs(diff) > CFG.aroundFlat then          -- right in front of them both ways are as good: by chance, never three times the same
+		side, why = if math.random() < 0.5 then 1 else -1, "by chance"
+		if (foe.sameWay or 0) >= 2 and foe.lastWay then side = -foe.lastWay end
+	elseif math.abs(diff) > CFG.smartSide + 4 and math.random() < 0.25 then side, why = -side, "the long way this time" end
 	-- somebody else stands there, or a wall was there a moment ago
 	local at = foe.root.Position
 	for _, s in ipairs({ side, -side }) do
@@ -5446,7 +5644,9 @@ function chase.nearSide(root, foe, now)
 		for _, other in ipairs(foes) do if other ~= foe and other.root and other.react and (other.root.Position - spot).Magnitude < 4 then free = false end end
 		if free then if s ~= side then why = "that side is free" end side = s break end
 	end
-	foe.pick, foe.lean = side, 0
+	foe.sameWay = if side == foe.lastWay then (foe.sameWay or 1) + 1 else 1
+	foe.pick, foe.lastWay = side, side
+	chase.vary(foe)
 	if side == 1 then stats.pickedLeft = (stats.pickedLeft or 0) + 1 else stats.pickedRight = (stats.pickedRight or 0) + 1 end
 	log(string.format("AROUND %s, %s: %s, %.0f degrees to go", short(foe.name), if side == 1 then "one way" else "the other way", why, math.abs(diff)))
 end
@@ -5475,9 +5675,12 @@ function chase.flank(root, now, danger)
 	local keep = CFG.xAround and f ~= nil and f.foe.root ~= nil and now - f.seen < CFG.aroundHold
 	if CFG.xAround and danger then danger = chase.dodgeOnly(now) end          -- F works while you walk: only what has to be dodged stops you
 	if keep and ismouse1pressed() and (has.Stun or has.Hit or has.Parried or has.PauseCharacter) and on and armed then return true end          -- your feet are held for a moment: goes on right after
-	if CFG.backside and on and armed and (not danger or (CFG.xOpen and f and now - f.seen < CFG.backHold)) and ismouse1pressed() and not chase.leap and not trip and not chase.using and not _G.limbBusy and isrbxactive() and not _G.dsMenu and not (iskeypressed(0x53) and not (CFG.xAround and chase.keys[0x53]))
+	if chase.slipSoon(now) and on and armed then if chase.turn then chase.turn = nil chase.release() end chase.goalAt = now return true end
+	local fake = chase.fakeOn(now) and chase.fakeFoe.react and now - (chase.slipAt or -9) > 1.4          -- no dash was there for this feint: you run around them instead
+	if fake then danger = false if chase.fakeFoe.has.Blocking then chase.fakeFoe.lean = 0 end end          -- they feinted: also with your guard still up you go around them
+	if (CFG.backside or fake) and on and armed and (not danger or (CFG.xOpen and f and now - f.seen < CFG.backHold)) and (ismouse1pressed() or fake and CFG.fakeDash) and not chase.leap and not trip and not chase.using and not _G.limbBusy and isrbxactive() and not _G.dsMenu and not (iskeypressed(0x53) and not (CFG.xAround and chase.keys[0x53]))
 		and not (has.Stun or has.Hit or has.Parried or has.PauseCharacter or has.isDashing) and (CFG.xAround or not (tries > 0 and not blockSince)) and (chase.locked(root) or now - (chase.lockAt or -9) < (if keep then CFG.aroundHold else 0.25)) then
-		foe = if f and f.foe.root and f.foe.dist < CFG.backFar + 2 and now - f.seen < (if CFG.xOpen then CFG.backHold else 0.25) then f.foe else chase.meant(root, now)
+		foe = if fake and chase.fakeFoe.react and chase.fakeFoe.root and chase.fakeFoe.dist < CFG.backFar then chase.fakeFoe elseif f and f.foe.root and f.foe.dist < CFG.backFar + 2 and now - f.seen < (if CFG.xOpen then CFG.backHold else 0.25) then f.foe else chase.meant(root, now)
 		if foe and not chase.counts(foe, now) then foe = nil end
 		if not foe or foe.dist > CFG.backFar then foe = chase.prey(root, now) end
 		if foe and (foe.dist > CFG.backFar or math.abs(foe.root.Position.Y - root.Position.Y) > 7) then foe = nil end
@@ -5499,7 +5702,13 @@ function chase.flank(root, now, danger)
 		elseif why == "nothing coming" and not CFG.xAround and now - (foe.guardedAt or -9) > CFG.smartKeep then why = nil if f and f.foe == foe then f.seen = -9 end end          -- they don't guard at all: no reason to walk around them
 	end
 	if CFG.xAngle and foe and not why and now < (foe.angleTill or -9) and not chase.helpless(foe, now) and not foe.has.UsingSkill and chase.leaving(foe) < 5 then why = "stuck" end
-	if CFG.xAround and foe and not why and keep and f.foe == foe and not chase.helpless(foe, now) and chase.leaving(foe) < 6 then why = f.why end
+	local stay = foe ~= nil and not fake and chase.scoring(foe, now)
+	if stay then          -- your view stays on them, so the next hit lands too
+		why = nil
+		if f and f.foe == foe then f.seen = -9 end
+		if foe.dist < 13 then chase.minds, chase.mindsAt = foe, now end
+	end
+	if CFG.xAround and foe and not why and not stay and keep and f.foe == foe and not chase.helpless(foe, now) and chase.leaving(foe) < 6 then why = f.why end
 	if why and f and f.foe == foe then f.seen = now end
 	if danger then why = nil end
 	if CFG.xOpen and not why and f and foe and chase.leaving(foe) > 5 then f.seen = -9 end          -- they walk away: after them at once
@@ -5507,13 +5716,13 @@ function chase.flank(root, now, danger)
 		if f then
 			chase.turn = nil
 			if f.left <= 70 and f.steps > 0 and f.left < f.from - 10 then stats.gotBehind = (stats.gotBehind or 0) + 1 end
-			log(string.format("BEHIND %s: %.0f to %.0f degrees from their back in %.2f s, %d steps, %.1f studs away (they were %s)", short(f.foe.name), f.from, f.left, now - f.at, f.steps, f.dist, f.why))
+			log(string.format("BEHIND %s: %.0f to %.0f degrees from their back in %.2f s, %d steps, %.1f studs away (%s)", short(f.foe.name), f.from, f.left, now - f.at, f.steps, f.dist, f.why))
 		end
 		return false
 	end
-	if CFG.xAround and (not f or f.foe ~= foe) and now - (foe.choseAt or -9) > 0.6 then foe.choseAt = now chase.nearSide(root, foe, now)
+	if CFG.xAround and (not f or f.foe ~= foe) and not (fake and foe == chase.fakeFoe) and now - (foe.choseAt or -9) > 0.6 then foe.choseAt = now chase.nearSide(root, foe, now)
 	elseif CFG.xSmart and not CFG.xAround and (not f or f.foe ~= foe) and now - (foe.choseAt or -9) > 1.2 then foe.choseAt = now chase.choose(foe, now) end
-	local goal, left, dist, face = chase.around(root, foe, CFG.backNear)
+	local goal, left, dist, face = chase.around(root, foe, CFG.backNear * (foe.wide or 1) + 0.3 * math.sin(now * (foe.beat or 2) + (foe.phase or 0)))
 	if not goal then return false end
 	if not f or f.foe ~= foe then
 		if left < CFG.backWide + 15 then return false end          -- behind them already
@@ -5535,10 +5744,57 @@ function chase.flank(root, now, danger)
 	local arc = math.rad(math.max(left - CFG.backWide * 0.5, 0)) * CFG.backNear + math.max(dist - CFG.backNear, 0)
 	local v = foe.root.AssemblyLinearVelocity
 	chase.huntAt, chase.flankAt = now, now
-	chase.hurry(CFG.backBy * math.min(if mySwing then CFG.backSwing else CFG.backMost, math.clamp(arc * 8, 10, CFG.backMost) + math.max(v.X * way.X + v.Z * way.Z, 0) / math.max(way.Magnitude, 0.1) * 0.9) * (if not CFG.xWalk or chase.leaving(foe) > 6 then 1 else CFG.stroll + (1 - CFG.stroll) * math.clamp((dist - 7) / 3, 0, 1)), now)
+	chase.hurry(chase.backPace(now) * (foe.tempo or 1) * (1 + 0.06 * math.sin(now * (foe.beat or 2) * 1.7 + (foe.phase or 0))) * math.min(if mySwing then CFG.backSwing else CFG.backMost, math.clamp(arc * 8, 10, CFG.backMost) + math.max(v.X * way.X + v.Z * way.Z, 0) / math.max(way.Magnitude, 0.1) * 0.9) * (if not CFG.xWalk or chase.leaving(foe) > 6 then 1 else CFG.stroll + (1 - CFG.stroll) * math.clamp((dist - 7) / 3, 0, 1)), now)
 	if now - (foe.ranAt or -9) > 2 then chase.softAt = now end          -- a runner you just hit stands still for a moment and is off again: not soft
 	chase.steer(root, way.Unit, now)
 	f.steps += 1
+	if fake and CFG.fakeFast and f.circled ~= chase.fakeTill then f.circled = chase.fakeTill stats.circled = (stats.circled or 0) + 1 end
+	return true
+end
+-- THE DASH AROUND THEM: past their free side with the game's own dash (55 studs/s, 0.35 s), then the curve to their back goes on running (comeBack)
+function chase.slip(root, now, at_)
+	-- never takes your own swing back for it: that cost more hits than it saved (simulator, 2026-12-25)
+	if not CFG.fakeDash or not on or not armed or trip or chase.leap or chase.using or mySwing or _G.limbBusy or _G.dsMenu or not isrbxactive() then return false end
+	local foe = at_ or chase.fakeFoe
+	if not foe or not at_ and not foe.slipTill then return false end
+	if not at_ and chase.feinting(now) then foe.slipTill = nil return false end
+	if not at_ and now > foe.slipTill or not foe.react or not foe.root or foe.dist > 14 or math.abs(foe.root.Position.Y - root.Position.Y) > 7 or iskeypressed(0x53) and not chase.keys[0x53] then foe.slipTill = nil return false end
+	local has = mine.has
+	local guard = has.Blocking ~= nil or parrying(now)
+	if guard and (at_ or _G.dsGuardDash == false) then if not at_ then foe.slipTill = nil end return false end
+	if now < noDashUntil or now - lastDash < CFG.dashCooldown or has.isDashing or has.Stun or has.Hit or has.Parried or has.PauseCharacter or has.NoDash or has.Disabled then return false end
+	if not at_ then for _, y in ipairs(chase.threats or {}) do if y.must and y.hit - now > 0.3 then return false end end end          -- the dash is kept for what no parry stops
+	local goal, left = chase.around(root, foe, CFG.backNear)
+	if not goal then return false end
+	if left < 60 and not at_ then foe.slipTill = nil return false end          -- behind them already
+	if at_ or not foe.pick or now - (foe.choseAt or -9) > 1.2 then chase.newWay(foe, now) end
+	chase.mySide(root, foe, now)          -- your own A or D says which way
+	local d = root.Position - foe.root.Position
+	local flat = Vector3.new(d.X, 0, d.Z)
+	if flat.Magnitude < 0.5 then return false end
+	local out = flat.Unit
+	local past = math.clamp((4.2 + math.random() * 1.6) / flat.Magnitude, 0.5, 0.9)
+	local way = Vector3.new(-out.Z, 0, out.X) * (foe.pick * past) - out * math.sqrt(1 - past * past)
+	local view = workspace.CurrentCamera.CFrame.LookVector
+	local ahead = Vector3.new(view.X, 0, view.Z)
+	if ahead.Magnitude < 0.05 then return false end
+	ahead = ahead.Unit
+	local front, side = ahead:Dot(way), Vector3.new(-ahead.Z, 0, ahead.X):Dot(way)
+	chase.release()
+	-- your own keys that lead the other way would turn the dash: it waits for them
+	for key, much in pairs({ [0x57] = front, [0x44] = side, [0x41] = -side }) do if iskeypressed(key) and much < -0.38 then return false end end
+	-- the game knows four directions and no diagonal (its own code): one key, the one that leads best. While you look at them a dash to the side curves around them by itself
+	local key = if math.abs(side) > 0.5 then (if side > 0 then 0x44 else 0x41) elseif front > 0 then 0x57 else (if side > 0 then 0x44 else 0x41)
+	if not iskeypressed(key) then tap(key, now) end
+	tap(CFG.keyDash, now)
+	lastDash, dashChecked = now, false
+	stats.dash += 1
+	stats.slips = (stats.slips or 0) + 1
+	foe.slipTill, foe.baitAt = nil, nil
+	chase.slipAt, chase.fakeFoe, chase.fakeTill = now, foe, now + CFG.fakeFor
+	chase.minds, chase.mindsAt = foe, now
+	trip = { at = now, hit = now + 0.24, foe = foe, keys = {}, looked = -9, forward = iskeypressed(0x57), yours = false, behind = true, left = left, guard = has.Blocking ~= nil }
+	log(string.format("DASH BEHIND %s after the feint, %.1f studs away, %.0f degrees to go", short(foe.name), foe.dist, left))
 	return true
 end
 function chase.struck(root, now)
@@ -5558,7 +5814,8 @@ end
 function chase.finishTurn(root, now)
 	local foe = chase.minds
 	if not foe then return end
-	if now - chase.mindsAt > 0.9 or not foe.root or foe.dist > 26 or not on or not armed or chase.leap or trip or _G.limbBusy or _G.dsMenu or not isrbxactive() or not ismouse1pressed() then chase.minds = nil return end
+	local slip = trip ~= nil and trip.behind == true
+	if now - chase.mindsAt > 0.9 or not foe.root or foe.dist > 26 or not on or not armed or chase.leap or trip and not slip or _G.limbBusy or _G.dsMenu or not isrbxactive() or not ismouse1pressed() and not slip and now - (chase.slipAt or -9) > 1.6 then chase.minds = nil return end
 	chase.view(root, foe.root.Position, now)
 	if now - chase.mindsAt > 0.05 then
 		local to = foe.root.Position - root.Position
@@ -5572,15 +5829,16 @@ function chase.pushUp(root, now, danger, best)
 	local to = best.root.Position - root.Position
 	local flat = Vector3.new(to.X, 0, to.Z)
 	local dist = flat.Magnitude
-	if dist <= (if chase.stepFrom then CFG.runStop else CFG.runAgain) or dist > 24 or math.abs(to.Y) > 7 then chase.stepFrom = nil return end
+	local close = not chase.fakeOn(now) and chase.scoring(best, now)          -- your hits land: stays closer, so the next one reaches too
+	if dist <= (if close then (if chase.stepFrom then 3.4 else 4.4) elseif chase.stepFrom then CFG.runStop else CFG.runAgain) or dist > 24 or math.abs(to.Y) > 7 then chase.stepFrom = nil return end
 	local way = flat.Unit
 	if not chase.stepFrom then chase.stepFrom = root.Position stats.pushUps = (stats.pushUps or 0) + 1 log(string.format("PUSHED UP on %s from %.1f studs", short(best.name), dist)) end
-	chase.hurry(chase.closing(best, way, dist - CFG.runStop), now)
+	chase.hurry(chase.closing(best, way, dist - (if close then 3.2 else CFG.runStop)), now)
 	-- a little to the side that leads to their back
 	if CFG.backside and dist < 14 and chase.locked(root) and not (CFG.xSmart and chase.helpless(best, now)) then
 		local goal, left = chase.around(root, best, CFG.backNear + 0.6)
 		chase.minds, chase.mindsAt = best, now
-		if goal and left > CFG.backWide then
+		if goal and left > CFG.backWide and not close then          -- your hits land: straight up to them
 			local curve = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
 			if curve.Magnitude > 0.5 then way = curve.Unit end
 		end
@@ -5588,11 +5846,17 @@ function chase.pushUp(root, now, danger, best)
 	chase.steer(root, way, now)
 end
 -- who you are after: the one you began with while they are around, else the nearest, and rather the one you look at
+-- how far somebody may be. A stranger has to be right next to you: a click never pulls you to people far away. Only who you really fight is followed when they run
+function chase.farFor(foe, now)
+	if foe.dist < 8 and foe == chase.quarry and ismouse1pressed() or chase.hunted and chase.hunted.foe == foe then foe.foughtAt = now end
+	local fights = now - math.max(foe.foughtAt or -99, foe.struckAt or -99) < CFG.huntKeep
+	return (if not fights then CFG.huntNew elseif foe == chase.quarry then CFG.huntFar + 14 else CFG.huntFar) * CFG.followBy
+end
 function chase.prey(root, now)
 	local best, score
 	local look = workspace.CurrentCamera.CFrame.LookVector
 	for _, foe in ipairs(foes) do
-		if foe.root and foe.dist < (if foe == chase.quarry then CFG.huntFar + 14 else CFG.huntFar) * CFG.followBy and (foe.react or (not CFG.xList and now < (foe.mineTill or -9))) then
+		if foe.root and foe.dist < chase.farFor(foe, now) and (foe.react or (not CFG.xList and now < (foe.mineTill or -9))) then
 			if not foe.human then foe.human = foe.model:FindFirstChild("Humanoid") end
 			if not foe.human or foe.human.Health > 0 then
 				local to = foe.root.Position - root.Position
@@ -5699,7 +5963,7 @@ function chase.retreat(root, now)
 	if CFG.dash and not c.dashed and now >= noDashUntil and now - lastDash >= CFG.dashCooldown and not has.isDashing and not has.Blocking and not has.NoDash and not has.Disabled and not parrying(now) and not mySwing then
 		c.dashed, lastDash, dashChecked = true, now, false
 		stats.dash += 1
-		dodge(c.foe, now, now)
+		dodge(c.foe, now, now, true)
 		trip = nil          -- no way back in: the distance is the point
 		return true
 	end
@@ -5714,6 +5978,7 @@ function chase.retreat(root, now)
 	if c.turn then local a, b = math.cos(c.turn), math.sin(c.turn) way = Vector3.new(way.X * a - way.Z * b, 0, way.X * b + way.Z * a) end
 	c.steps = (c.steps or 0) + 1
 	chase.huntAt = now
+	chase.fleeAt = now
 	chase.hurry(CFG.limbPace, now)
 	chase.steer(root, way, now)
 	return true
@@ -5736,7 +6001,7 @@ function chase.traded(name, now)
 			if #able == 0 then return end
 			foe.angle = able[math.random(#able)]
 			foe.trades, foe.angles = 0, (foe.angles or 0) + 1
-			foe.angleTill, foe.outTill = now + CFG.angleFor, if foe.angles % 2 == 0 then now + CFG.angleOut else nil
+			foe.angleTill, foe.outTill = now + CFG.angleFor, nil
 			foe.pick, foe.lean, foe.choseAt = nil, 0, now + CFG.angleFor
 			chase.turn = nil
 			stats.angles = (stats.angles or 0) + 1
@@ -5747,46 +6012,6 @@ function chase.traded(name, now)
 end
 function chase.settled(name) for _, foe in ipairs(foes) do if not name or foe.name == name then foe.trades = 0 end end end
 -- the short step out before the new angle
-function chase.stepOut(root, now)
-	if not CFG.xAngle or not on or not armed or not ismouse1pressed() or chase.leap or chase.using or trip or _G.limbBusy or _G.dsMenu or not isrbxactive() then return false end
-	local has = mine.has
-	if has.Stun or has.Hit or has.PauseCharacter or has.isDashing then return false end
-	for _, foe in ipairs(foes) do
-		if foe.outTill and foe.root and now < foe.outTill and foe.dist < 9 and not chase.helpless(foe, now) then
-			if iskeypressed(0x57) and not chase.keys[0x57] then return false end
-			local d = root.Position - foe.root.Position
-			local flat = Vector3.new(d.X, 0, d.Z)
-			if flat.Magnitude < 0.3 then return false end
-			-- outwards and already round to the new side
-			local turn = 0.7 * (if foe.angle > 0 then 1 elseif foe.angle < 0 then -1 else (foe.side or 1))
-			local u, a, b = flat.Unit, math.cos(turn), math.sin(turn)
-			chase.huntAt = now
-			chase.hurry(CFG.paceFight, now)
-			chase.steer(root, Vector3.new(u.X * a - u.Z * b, 0, u.X * b + u.Z * a), now)
-			return true
-		end
-	end
-	return false
-end
-function chase.backOff(root, now)
-	if not CFG.xDodge or not on or not armed or not ismouse1pressed() and not CFG.dash or chase.leap or chase.using or trip or _G.limbBusy or _G.dsMenu or not isrbxactive() then return false end
-	local has = mine.has
-	if has.Stun or has.Hit or has.PauseCharacter or has.isDashing or not has.Blocking then return false end
-	if (iskeypressed(0x57) and not chase.keys[0x57]) then return false end
-	for _, foe in ipairs(foes) do
-		if foe.react and foe.root and chase.baited(foe, now) and now - foe.baitAt < 0.9 and foe.dist < CFG.awayTo and not (foe.has.Stun or foe.has.Parried) then
-			local d = root.Position - foe.root.Position
-			local flat = Vector3.new(d.X, 0, d.Z)
-			if flat.Magnitude < 0.3 then return false end
-			if not foe.awayLog or now - foe.awayLog > 1.5 then foe.awayLog = now stats.stepped = (stats.stepped or 0) + 1 log(string.format("STEPS BACK from %s after the feint, %.1f studs away", short(foe.name), foe.dist)) end
-			chase.huntAt = now
-			chase.hurry(CFG.awayPace, now)
-			chase.steer(root, flat.Unit, now)
-			return true
-		end
-	end
-	return false
-end
 function chase.hunt(root, now, danger)
 	if chase.yoursNow(now) then if chase.hunted then chase.huntEnd(now, "you steer") chase.release() end return end
 	if danger and chase.mayFollow(now) then danger = false end
@@ -5839,11 +6064,16 @@ function chase.hunt(root, now, danger)
 		keyrelease(CFG.keyRun) chase.keys[CFG.keyRun] = nil chase.let[CFG.keyRun] = now
 		return
 	end
-	if dist > (if CFG.xStick then (if (foe.gapV or 0) > 9 then 4.5 else 5.6) else 11) and not iskeypressed(CFG.keyRun) then keypress(CFG.keyRun) chase.keys[CFG.keyRun] = true
+	if dist > (if CFG.xStick then (if (foe.gapV or 0) > 9 then 4.5 else 5.6) else 11) and not iskeypressed(CFG.keyRun) then if chase.breakRow() then keypress(CFG.keyRun) chase.keys[CFG.keyRun] = true end
 	elseif dist < (if CFG.xStick then 4.2 else 8) and not (runs and (not CFG.xStick or (foe.gapV or 0) > 7)) and chase.keys[CFG.keyRun] then keyrelease(CFG.keyRun) chase.keys[CFG.keyRun] = nil chase.let[CFG.keyRun] = now end
 	-- a swing is on its way: your view follows softly, so that it hits
 	if mySwing and dist < 13 then chase.minds, chase.mindsAt = foe, now end
 	chase.steer(root, way, now)
+end
+-- Windows plays its Sticky Keys sound after five Shift presses in a row with no other key between them. A repeat of the walking key that is down anyway, like the keyboard sends it, breaks the row. Nothing down = no Shift yet
+function chase.breakRow()
+	for _, key in ipairs({ 0x57, 0x44, 0x41, 0x53 }) do if iskeypressed(key) then keypress(key) return true end end
+	return false
 end
 function chase.lungeEnd(why)
 	local l = chase.leap
@@ -6093,7 +6323,7 @@ function chase.step(root, now)
 	-- stays with the same one while they are near, instead of running back and forth between two
 	local foe
 	for _, f in ipairs(foes) do
-		if f.react and f.dist < CFG.chaseFar * CFG.followBy and f.root then
+		if f.react and f.dist < math.min(CFG.chaseFar * CFG.followBy, chase.farFor(f, now)) and f.root then
 			if not f.human then f.human = f.model:FindFirstChild("Humanoid") end
 			if not f.human or f.human.Health > 0 then
 				if f == chase.foe and f.dist < 14 then foe = f break end
@@ -6120,7 +6350,7 @@ function chase.step(root, now)
 		if much > 0.42 and not chase.keys[key] then keypress(key) chase.keys[key] = true
 		elseif much < 0.30 and chase.keys[key] then keyrelease(key) chase.keys[key] = nil chase.let[key] = now end
 	end
-	want(0x57, front) want(0x53, -front) want(0x44, side) want(0x41, -side)
+	want(0x57, front) want(0x44, side) want(0x41, -side)          -- never backwards: until you look at them again it waits
 	chase.runAt = now
 	want(CFG.keyRun, if dist > 8 then 1 elseif dist < 5.5 then 0 else 0.36)
 	if chase.going then chase.hurry(chase.closing(foe, way, dist - CFG.chaseNear + 0.5), now) end
@@ -6201,6 +6431,14 @@ local function defend(root, now, list)
 		-- F has to go before it. Pressed 0.20 to 0.28 s before the hit it stopped 46 of 92, at 0.12 to 0.18 s only 8 of 39 (2026-12-24)
 		if x.parryable and not x.inside and not mySwing and chase.gameHolds ~= false and ismouse1pressed() then lead = math.max(lead, upDelay + CFG.heldAim) end
 		if x.inside then lead = upDelay + x.inside end
+		-- HOLDS THE PARRY BACK against somebody who feints a lot: no F and no dash against this swing, so that the dash is free the moment they feint. Only when the dash is really there for it, else F goes like always
+		if CFG.fakeWait and CFG.fakeDash and _G.dsGuardDash == false and x.what == "swing" and not x.note.wait and x.parryable and not x.inside and tries == 0 and not up and left <= lead and x.dist < 14 and not dodgeCovers(x.hit)
+			and not x.foe.has.FeintCD and not has.Blocking and not has.Stun and not has.isDashing and now >= noDashUntil and now - lastDash >= CFG.dashCooldown and chase.feinter(knowing(x.foe.name)) then
+			x.note.wait = true
+			stats.waited = (stats.waited or 0) + 1
+			log("PARRY HELD BACK: " .. short(x.foe.name) .. " feints a lot")
+		end
+		if x.note.wait then x.note.why = "parry held back, they feint a lot" continue end
 		if dodgeCovers(x.hit) or (x.parryable and parryCovers(x.hit, now)) then
 			if not x.note.did then x.note.did = "covered by the last one" end
 			x.note.why = nil
@@ -6234,11 +6472,12 @@ local function defend(root, now, list)
 				x.note.why = "waiting to dodge"
 				freeHands(now, x, if x.lead then 0.2 else 0.08, CFG.dashLock)
 				if left <= (if x.lead then x.lead elseif attacking then 0.26 else CFG.dashLead + ping()) and not mySwing then
-					lastDash, dashChecked = now, false
-					stats.dash += 1
+					local round = CFG.fakeDash and x.foe.root ~= nil and chase.baited(x.foe, now) and x.dist < 14          -- only the hit right after a feint. Every other attack gets the normal dodge
+					if round then round = chase.slip(root, now, x.foe) end
+					if not round then lastDash, dashChecked = now, false stats.dash += 1 end
 					x.note.did = string.format("DODGED %.3f before", left)
-					if chase.baited(x.foe, now) then x.foe.baitAt = nil stats.baitDodged = (stats.baitDodged or 0) + 1 end
-					dodge(x.foe, now, x.hit)
+					if round or chase.baited(x.foe, now) then x.foe.baitAt = nil stats.baitDodged = (stats.baitDodged or 0) + 1 end
+					if not round then dodge(x.foe, now, x.hit) end
 					log(string.format("DODGE %s by %s  %.3f before the hit  dist %.1f  %s", x.what, short(x.foe.name), left, x.dist, if both then "covers two attacks" elseif x.parryable then "parry not ready" else "can't be parried"))
 				end
 			else
@@ -6489,7 +6728,10 @@ local function step()
 	-- the game refused the dash: there may still be time to parry
 	if not dashChecked and now - lastDash > 0.05 then
 		dashChecked = true
+		if trip and trip.guard and mine.has.isDashing then if not _G.dsGuardDash then log("the dash works with a raised guard") end _G.dsGuardDash = true end
 		if not mine.has.isDashing then
+			local t = trip
+			if t and t.guard then chase.guardNo = (chase.guardNo or 0) + 1 if chase.guardNo >= 2 and _G.dsGuardDash == nil then _G.dsGuardDash = false log("no dash with a raised guard here") end end
 			endTrip("refused")
 			local again = blockSince ~= nil and now - (chase.dashAgain or -9) > 1
 			if again then chase.dashAgain = now end
@@ -6512,7 +6754,7 @@ local function step()
 	chase.soon = nil
 	for _, x in ipairs(list) do if x.hit > now and (not chase.soon or x.hit < chase.soon.hit) then chase.soon = x end end
 	local thrown = chase.struck(root, now)
-	if chase.retreat(root, now) or chase.stepOut(root, now) or chase.backOff(root, now) then thrown = nil
+	if chase.retreat(root, now) or chase.slip(root, now) then thrown = nil
 	elseif thrown and thrown.dist > 9 or not chase.flank(root, now, #list > 0) then chase.pushUp(root, now, #list > 0, thrown) end
 	if chase.goalAt ~= now and not chase.cut then chase.hunt(root, now, #list > 0) end
 	chase.finishTurn(root, now)
@@ -6645,6 +6887,7 @@ pcall(function()
 end)
 _G.fistParryStop = function()
 	running = false
+	if _G.dsMark then chase.mark(false) end
 	pcall(writefile, CFG.stay, "off")
 	pcall(endTrip, "stopped")
 	pcall(chase.lungeEnd, "stopped")
@@ -8178,7 +8421,7 @@ end
 
 -- ===== MENU: features, pages, pictures =====
 local function start_app()
-local VERSION = "8a1ff8d4cd"
+local VERSION = "b27ed658e3"
 local NUMBER = 3
 local FEATURES = {
 	{ key = "xparry", page = "extras", icon = "parry", title = "Stronger parrying", default = false, home = false, spends = false, binds = false, chips = false, sec = nil, needs = "defense" },
